@@ -5,6 +5,11 @@ let authMode = "login";
 let accessToken = localStorage.getItem("rpg_token") || null;
 let myPlayer = null;
 let myQuests = [];
+let myGuild = null;
+let myParty = null;
+let myBestiary = [];
+let guildsList = [];
+let pendingPartyInvite = null;
 let onlineUsers = [];
 let bossStatus = null;
 let ws = null;
@@ -29,7 +34,7 @@ function toggleSound() {
 }
 
 function switchTab(tab) {
-  const tabs = ["inv", "town", "market", "rank"];
+  const tabs = ["inv", "town", "market", "social", "book", "rank"];
   tabs.forEach((t) => {
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
     document.getElementById(`tab${cap}`).style.display = t === tab ? "block" : "none";
@@ -37,6 +42,11 @@ function switchTab(tab) {
   });
 
   if (tab === "market") refreshMarket();
+  if (tab === "social") {
+    renderPartyPanel();
+    refreshGuilds();
+  }
+  if (tab === "book") renderBestiary();
   if (tab === "rank") {
     refreshRanking();
     renderOnlineList();
@@ -94,7 +104,7 @@ async function submitAuth() {
 }
 
 async function tryAutoLogin() {
-  await Promise.all([loadRecipes(), refreshMarket(), refreshRanking()]);
+  await Promise.all([loadRecipes(), refreshMarket(), refreshRanking(), refreshGuilds()]);
   if (!accessToken) return;
 
   const res = await authFetch("/api/player/me");
@@ -114,7 +124,7 @@ async function startSession(player) {
   document.getElementById("chatMessages").innerHTML = "";
 
   connectWebSocket();
-  await Promise.all([refreshPlayerData(), loadRecipes(), refreshMarket(), refreshRanking()]);
+  await Promise.all([refreshPlayerData(), loadRecipes(), refreshMarket(), refreshRanking(), refreshGuilds()]);
 }
 
 function logout(reload = true) {
@@ -138,6 +148,12 @@ function appendChat(channel, sender, text, target = "") {
   } else if (channel === "global") {
     line.className = "chat-global";
     line.textContent = `[전체] ${sender}: ${text}`;
+  } else if (channel === "party") {
+    line.className = "chat-party";
+    line.textContent = `[파티] ${sender}: ${text}`;
+  } else if (channel === "guild") {
+    line.className = "chat-guild";
+    line.textContent = `[길드] ${sender}: ${text}`;
   } else if (channel === "whisper") {
     line.className = "chat-whisper";
     line.textContent =
@@ -176,13 +192,21 @@ function renderOnlineList() {
   el.innerHTML = onlineUsers
     .map((u) => {
       const isMe = myPlayer && u.id === myPlayer.id;
+      const gTag = u.guild_name ? `<span style="color:#8ce99a;">&lt;${u.guild_name}&gt;</span> ` : "";
       return `
         <div class="row">
           <div>
-            <b>Lv.${u.level} ${u.username}</b>
+            <div>${gTag}<b>Lv.${u.level} ${u.username}</b></div>
             <div style="font-size:10px; color:#adb5bd;">📍 ${u.zone_name}</div>
           </div>
-          ${isMe ? "<span style='color:#69db7c; font-size:11px;'>나</span>" : `<button class="btn-sm btn-sub" onclick="whisperTo('${u.username}')">귓속말</button>`}
+          ${
+            isMe
+              ? "<span style='color:#69db7c; font-size:11px;'>나</span>"
+              : `<div class="btn-group">
+                   <button class="btn-sm btn-green" onclick="inviteParty('${u.username}')">파티초대</button>
+                   <button class="btn-sm btn-sub" onclick="whisperTo('${u.username}')">귓속말</button>
+                 </div>`
+          }
         </div>`;
     })
     .join("");
@@ -211,6 +235,14 @@ function connectWebSocket() {
     } else if (msg.type === "online_list") {
       onlineUsers = msg.users || [];
       renderOnlineList();
+    } else if (msg.type === "party_update") {
+      myParty = msg.party;
+      renderPartyPanel();
+    } else if (msg.type === "party_invite") {
+      pendingPartyInvite = msg;
+      SFX.npc();
+      appendChat("system", "시스템", `🤝 [${msg.from_username}]님이 파티에 초대했습니다! (🤝 파티/길드 탭에서 수락)`);
+      renderPartyPanel();
     } else if (msg.type === "market_sold") {
       SFX.loot();
       appendChat("system", "시스템", msg.text);
@@ -273,9 +305,11 @@ async function refreshPlayerData() {
   const res = await authFetch("/api/player/me");
   if (!res.ok) return;
   const data = await res.json();
-  const { player, stats, inventory, quests } = data;
+  const { player, stats, inventory, quests, guild, bestiary } = data;
   myPlayer = player;
   myQuests = quests || [];
+  myGuild = guild || null;
+  myBestiary = bestiary || [];
 
   document.getElementById("playerLvBadge").textContent = `Lv.${stats.level}`;
   document.getElementById("playerGold").textContent = `${player.gold.toLocaleString()} G`;
@@ -338,6 +372,232 @@ async function refreshPlayerData() {
 
   renderForgePanel(stats);
   renderQuestPanel(myQuests);
+  renderGuildPanel();
+  renderBestiary();
+}
+
+function createParty() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: "party", action: "create" }));
+}
+
+function inviteParty(targetUsername) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const name = targetUsername || document.getElementById("partyInviteInput")?.value.trim();
+  if (!name) return alert("초대할 유저의 닉네임을 입력하세요.");
+  ws.send(JSON.stringify({ type: "party", action: "invite", target_username: name }));
+  const inp = document.getElementById("partyInviteInput");
+  if (inp) inp.value = "";
+}
+
+function acceptPartyInvite() {
+  if (!pendingPartyInvite || !ws) return;
+  ws.send(JSON.stringify({ type: "party", action: "accept", party_id: pendingPartyInvite.party_id }));
+  pendingPartyInvite = null;
+  renderPartyPanel();
+}
+
+function declinePartyInvite() {
+  pendingPartyInvite = null;
+  renderPartyPanel();
+}
+
+function leaveParty() {
+  if (!ws) return;
+  ws.send(JSON.stringify({ type: "party", action: "leave" }));
+}
+
+function renderPartyPanel() {
+  const invArea = document.getElementById("partyInviteArea");
+  if (pendingPartyInvite) {
+    invArea.innerHTML = `
+      <div class="invite-banner">
+        <span>🤝 <b>${pendingPartyInvite.from_username}</b>님의 파티 초대</span>
+        <div class="btn-group">
+          <button class="btn-sm btn-green" onclick="acceptPartyInvite()">수락</button>
+          <button class="btn-sm btn-danger" onclick="declinePartyInvite()">거절</button>
+        </div>
+      </div>`;
+  } else {
+    invArea.innerHTML = "";
+  }
+
+  const el = document.getElementById("partyPanel");
+  if (!myPlayer) {
+    el.innerHTML = "<div style='font-size:12px;color:#888;'>접속 후 이용 가능</div>";
+    return;
+  }
+  if (!myParty) {
+    el.innerHTML = `
+      <div style="font-size:12px; color:#adb5bd; margin-bottom:6px;">소속된 파티가 없습니다. (최대 4인)</div>
+      <button class="btn-sm btn-green" onclick="createParty()">+ 새 파티 만들기</button>
+    `;
+    return;
+  }
+
+  const membersHtml = myParty.members
+    .map((m) => {
+      const crown = m.id === myParty.leader_id ? "👑 " : "";
+      return `
+        <div class="row">
+          <div>
+            <b>${crown}Lv.${m.level} ${m.username}</b>
+            <div style="font-size:10px; color:#adb5bd;">📍 ${m.zone_name}</div>
+          </div>
+          <span style="color:#69db7c; font-size:11px;">HP ${m.hp}/${m.max_hp}</span>
+        </div>`;
+    })
+    .join("");
+
+  el.innerHTML = `
+    <div style="display:flex; gap:4px; margin-bottom:6px;">
+      <input id="partyInviteInput" placeholder="초대할 닉네임..." style="flex:1; font-size:12px; padding:4px 6px;" />
+      <button class="btn-sm" onclick="inviteParty()">초대</button>
+      <button class="btn-sm btn-danger" onclick="leaveParty()">탈퇴</button>
+    </div>
+    ${membersHtml}
+  `;
+}
+
+async function refreshGuilds() {
+  const res = await fetch("/api/guilds");
+  guildsList = await res.json();
+  renderGuildPanel();
+}
+
+async function createGuild() {
+  const name = document.getElementById("guildCreateInput")?.value.trim();
+  if (!name) return alert("길드 이름을 입력하세요.");
+  const res = await authFetch("/api/guild/create", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "길드 창설 실패");
+  SFX.levelup();
+  await Promise.all([refreshPlayerData(), refreshGuilds()]);
+}
+
+async function joinGuild(guildId) {
+  const res = await authFetch("/api/guild/join", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ guild_id: guildId }),
+  });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "가입 실패");
+  SFX.npc();
+  await Promise.all([refreshPlayerData(), refreshGuilds()]);
+}
+
+async function leaveGuild() {
+  if (!confirm("정말 길드에서 탈퇴하시겠습니까?")) return;
+  const res = await authFetch("/api/guild/leave", { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "탈퇴 실패");
+  await Promise.all([refreshPlayerData(), refreshGuilds()]);
+}
+
+async function editGuildNotice() {
+  const notice = prompt("새 길드 공지를 입력하세요:", myGuild?.notice || "");
+  if (!notice) return;
+  const res = await authFetch("/api/guild/notice", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ notice }),
+  });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "수정 실패");
+  await refreshPlayerData();
+}
+
+function renderGuildPanel() {
+  const el = document.getElementById("guildPanel");
+  if (!myPlayer) {
+    el.innerHTML = "<div style='font-size:12px;color:#888;'>접속 후 이용 가능</div>";
+    return;
+  }
+
+  if (myGuild) {
+    const isLeader = myPlayer.guild_role === "leader";
+    const membersHtml = (myGuild.members || [])
+      .map((m) => {
+        const tag = m.guild_role === "leader" ? "👑 " : "";
+        return `<div class="row"><span>${tag}<b>Lv.${m.level}</b> ${m.username}</span></div>`;
+      })
+      .join("");
+
+    el.innerHTML = `
+      <div class="stat-line">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <b style="color:#8ce99a; font-size:13px;">&lt;${myGuild.name}&gt; (${(myGuild.members || []).length}/20)</b>
+          <button class="btn-sm btn-danger" onclick="leaveGuild()">탈퇴</button>
+        </div>
+        <div style="margin-top:4px; color:#ced4da;">📢 ${myGuild.notice}
+          ${isLeader ? `<button class="btn-sm btn-sub" style="margin-left:4px;" onclick="editGuildNotice()">수정</button>` : ""}
+        </div>
+      </div>
+      ${membersHtml}
+    `;
+    return;
+  }
+
+  const listHtml = guildsList.length
+    ? guildsList
+        .map(
+          (g) => `
+          <div class="row">
+            <div>
+              <b>&lt;${g.name}&gt;</b> (${g.member_count}/20명)
+              <div style="font-size:10px;color:#adb5bd;">${g.notice}</div>
+            </div>
+            <button class="btn-sm btn-green" onclick="joinGuild('${g.id}')">가입</button>
+          </div>`
+        )
+        .join("")
+    : "<div style='font-size:12px;color:#888;'>생성된 길드가 없습니다.</div>";
+
+  el.innerHTML = `
+    <div style="display:flex; gap:4px; margin-bottom:8px;">
+      <input id="guildCreateInput" placeholder="새 길드명 (300G)" style="flex:1; font-size:12px; padding:4px 6px;" maxlength="12" />
+      <button class="btn-sm btn-gold" onclick="createGuild()">창설</button>
+    </div>
+    ${listHtml}
+  `;
+}
+
+function renderBestiary() {
+  const el = document.getElementById("bestiaryList");
+  const countEl = document.getElementById("bookCount");
+  if (!myBestiary.length) {
+    el.innerHTML = "<div style='font-size:12px;color:#888;'>접속 후 표시됩니다.</div>";
+    return;
+  }
+
+  const unlockedCount = myBestiary.filter((b) => b.unlocked).length;
+  countEl.textContent = `해금: ${unlockedCount}/${myBestiary.length}`;
+
+  el.innerHTML = myBestiary
+    .map((b) => {
+      const spriteCanvas = SPRITES[b.type] ? SPRITES[b.type][0] : SPRITES.slime[0];
+      const iconUrl = spriteCanvas.toDataURL();
+      const filterCss = b.unlocked ? "" : "filter: brightness(0.15);";
+      return `
+        <div class="row" style="align-items:flex-start; padding:7px 0;">
+          <img src="${iconUrl}" style="width:34px; height:34px; object-fit:contain; image-rendering:pixelated; ${filterCss}" />
+          <div style="flex:1;">
+            <div>
+              <b>${b.unlocked ? b.name : "???"}</b>
+              <span style="font-size:11px; color:#ffd43b;">(처치: ${b.kills}회)</span>
+            </div>
+            <div style="font-size:11px; color:#adb5bd;">📍 ${b.zone_label}</div>
+            <div style="font-size:11px; color:#ced4da;">HP: ${b.hp} | ATK: ${b.atk} | EXP: ${b.exp}</div>
+            <div style="font-size:11px; color:#8ce99a;">드랍: ${b.drops_label}</div>
+          </div>
+        </div>`;
+    })
+    .join("");
 }
 
 function renderForgePanel(stats) {
@@ -697,7 +957,10 @@ window.addEventListener("keyup", (e) => {
 
 function drawBackground(nowMs) {
   const theme = currentZone.theme;
-  ctx.fillStyle = theme === "mine" ? "#242633" : theme === "ruins" ? "#211c2b" : "#263b2b";
+  if (theme === "abyss") ctx.fillStyle = "#2b1619";
+  else if (theme === "mine") ctx.fillStyle = "#242633";
+  else if (theme === "ruins") ctx.fillStyle = "#211c2b";
+  else ctx.fillStyle = "#263b2b";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   ctx.strokeStyle = "rgba(255,255,255,0.04)";
@@ -705,7 +968,12 @@ function drawBackground(nowMs) {
     for (let y = 0; y < canvas.height; y += 40) {
       ctx.strokeRect(x, y, 40, 40);
       if ((x / 40 + y / 40) % 3 === 0) {
-        ctx.fillStyle = theme === "town" ? "rgba(105,219,124,0.05)" : "rgba(255,255,255,0.025)";
+        ctx.fillStyle =
+          theme === "abyss"
+            ? "rgba(255,107,107,0.08)"
+            : theme === "town"
+            ? "rgba(105,219,124,0.05)"
+            : "rgba(255,255,255,0.025)";
         ctx.fillRect(x + 8, y + 8, 6, 6);
       }
     }
@@ -817,9 +1085,8 @@ function drawBottomHud(nowMs) {
 }
 
 function drawTopHud() {
-  // 좌측 상단: 현재 위치 + 월드 경로 표시
   ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
-  ctx.fillRect(10, 10, 245, 42);
+  ctx.fillRect(10, 10, 260, 42);
   ctx.fillStyle = "#ffd43b";
   ctx.font = "bold 12px sans-serif";
   ctx.textAlign = "left";
@@ -829,34 +1096,33 @@ function drawTopHud() {
     { id: "town", label: "마을" },
     { id: "mine", label: "철광산" },
     { id: "ruins", label: "유적지" },
+    { id: "abyss", label: "용암동굴" },
   ];
   let mx = 18;
   ctx.font = "10px sans-serif";
   mapOrder.forEach((m, idx) => {
     ctx.fillStyle = currentZone.id === m.id ? "#69db7c" : "#868e96";
     ctx.fillText(m.label, mx, 44);
-    mx += ctx.measureText(m.label).width + 4;
+    mx += ctx.measureText(m.label).width + 3;
     if (idx < mapOrder.length - 1) {
       ctx.fillStyle = "#495057";
       ctx.fillText("↔", mx, 44);
-      mx += 15;
+      mx += 13;
     }
   });
 
-  // 중앙 상단: 보스존일 때 보스 출현/부활 상태
   if (bossStatus) {
     ctx.fillStyle = "rgba(40, 10, 50, 0.78)";
-    ctx.fillRect(305, 10, 190, 26);
+    ctx.fillRect(300, 10, 200, 26);
     ctx.strokeStyle = bossStatus.alive ? "#f06595" : "#868e96";
-    ctx.strokeRect(305, 10, 190, 26);
+    ctx.strokeRect(300, 10, 200, 26);
     ctx.fillStyle = bossStatus.alive ? "#ffd43b" : "#ced4da";
     ctx.font = "bold 11px sans-serif";
     ctx.textAlign = "center";
-    const msg = bossStatus.alive ? "👑 고대 골렘 출현 중!" : `⏳ 보스 부활까지 ${bossStatus.respawn_in}초`;
+    const msg = bossStatus.alive ? `👑 ${bossStatus.name} 출현 중!` : `⏳ 보스 부활까지 ${bossStatus.respawn_in}초`;
     ctx.fillText(msg, 400, 27);
   }
 
-  // 우측 상단: 진행 중인 퀘스트
   const active = myQuests.filter((q) => q.status === "active");
   if (!active.length) return;
 
@@ -941,7 +1207,7 @@ function render(nowMs = 0) {
       const m = item.data;
       const frames = SPRITES[m.type] || SPRITES.slime;
       const sprite = frames[animFrame];
-      const isBoss = m.type === "ancient_golem";
+      const isBoss = m.type === "ancient_golem" || m.type === "lava_dragon";
 
       drawShadow(m.x, m.y, isBoss ? 24 : 15, isBoss ? 9 : 6);
 
@@ -952,7 +1218,7 @@ function render(nowMs = 0) {
       ctx.restore();
 
       const hpRatio = Math.max(0, m.hp / m.max_hp);
-      const barW = isBoss ? 52 : 36;
+      const barW = isBoss ? 54 : 36;
       const topY = m.y - sprite.height / 2 - 10;
       ctx.fillStyle = "#000";
       ctx.fillRect(m.x - barW / 2, topY, barW, 5);
@@ -966,6 +1232,7 @@ function render(nowMs = 0) {
     } else if (item.kind === "player") {
       const p = item.data;
       const isMe = myPlayer && p.id === myPlayer.id;
+      const isPartyMate = !isMe && myParty && p.party_id === myParty.id;
       const isMoving = Math.abs(p.dx) > 0.01 || Math.abs(p.dy) > 0.01;
       const armorKey = p.equipped_armor && SPRITES.player[p.equipped_armor] ? p.equipped_armor : "default";
       const set = SPRITES.player[armorKey];
@@ -999,12 +1266,24 @@ function render(nowMs = 0) {
       ctx.rotate(swingAngle);
       if (p.equipped_weapon) {
         const plus = p.weapon_plus || 0;
-        if (plus >= 3) {
-          ctx.shadowColor = plus >= 7 ? "#ffd43b" : plus >= 5 ? "#da77f2" : "#74c0fc";
+        if (plus >= 3 || p.equipped_weapon === "flame_sword") {
+          ctx.shadowColor =
+            p.equipped_weapon === "flame_sword"
+              ? "#ff6b6b"
+              : plus >= 7
+              ? "#ffd43b"
+              : plus >= 5
+              ? "#da77f2"
+              : "#74c0fc";
           ctx.shadowBlur = 10;
         }
-        ctx.fillStyle = p.equipped_weapon === "iron_sword" ? "#e7f5ff" : "#63e6be";
-        ctx.fillRect(-2, -24, 4, 24);
+        ctx.fillStyle =
+          p.equipped_weapon === "flame_sword"
+            ? "#ff922b"
+            : p.equipped_weapon === "iron_sword"
+            ? "#e7f5ff"
+            : "#63e6be";
+        ctx.fillRect(-2, -25, 4, 25);
         ctx.shadowBlur = 0;
         ctx.fillStyle = "#ffd43b";
         ctx.fillRect(-5, -3, 10, 3);
@@ -1020,13 +1299,19 @@ function render(nowMs = 0) {
       const topY = p.y - sprite.height / 2 - 8;
       ctx.fillStyle = "#000";
       ctx.fillRect(p.x - 16, topY, 32, 4);
-      ctx.fillStyle = isMe ? "#40c057" : "#74c0fc";
+      ctx.fillStyle = isMe || isPartyMate ? "#40c057" : "#74c0fc";
       ctx.fillRect(p.x - 16, topY, 32 * hpRatio, 4);
 
-      ctx.fillStyle = isMe ? "#ffd43b" : "#fff";
+      ctx.fillStyle = isMe ? "#ffd43b" : isPartyMate ? "#63e6be" : "#fff";
       ctx.font = "bold 11px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(`Lv.${p.level} ${p.username}`, p.x, topY - 5);
+
+      if (p.guild_name) {
+        ctx.fillStyle = "#8ce99a";
+        ctx.font = "10px sans-serif";
+        ctx.fillText(`<${p.guild_name}>`, p.x, topY - 17);
+      }
 
       const bubble = chatBubbles[p.id];
       if (bubble && nowMs < bubble.expiresAt) {
@@ -1034,7 +1319,7 @@ function render(nowMs = 0) {
         const textW = ctx.measureText(bubble.text).width;
         const bw = Math.min(200, textW + 14);
         const bx = p.x - bw / 2;
-        const by = topY - 38;
+        const by = topY - (p.guild_name ? 46 : 38);
         ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
         ctx.fillRect(bx, by, bw, 20);
         ctx.strokeStyle = "#343a40";

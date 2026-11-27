@@ -246,3 +246,98 @@ SPRITES.npcs = {
   blacksmith: createPixelSprite(NPC_GRID, { H: "#fa5252", S: "#f1c27d", E: "#1a1c23", T: "#495057", D: "#adb5bd", B: "#212529" }, 3),
   elder: createPixelSprite(NPC_GRID, { H: "#f1f3f5", S: "#ffdbac", E: "#1a1c23", T: "#7950f2", D: "#e599f7", B: "#3b2818" }, 3),
 };
+
+SPRITES.player.dragon_armor = makePlayerSet("#c92a2a", "#ffd43b");
+
+const IMP_GRID_1 = [
+  "O..........O",
+  "OO..OOOO..OO",
+  "OORRRRRRRROO",
+  ".OOREEREROO.",
+  "..ORRRRRRO..",
+  "..OORCCROO..",
+  "...OOOOOO...",
+];
+const IMP_GRID_2 = [
+  "............",
+  "....OOOO....",
+  "..OORRRROO..",
+  ".OOREEREROO.",
+  "OORRRRRRRROO",
+  "O..ORCCRO..O",
+  "....OOOO....",
+];
+
+const KNIGHT_GRID_1 = [
+  "...OOOOOO...",
+  "..OKKKKKKO..",
+  ".OKKEEEKKKO.",
+  ".OKKKKKKKKO.",
+  "OOKKKCCKKKOO",
+  "OKKKKKKKKKKO",
+  "OKKKKKKKKKKO",
+  ".OO.KKKK.OO.",
+  "....OOOO....",
+  "...OO..OO...",
+];
+const KNIGHT_GRID_2 = [
+  "...OOOOOO...",
+  "..OKKKKKKO..",
+  ".OKKEEEKKKO.",
+  ".OKKKKKKKKO.",
+  "OOKKKCCKKKOO",
+  "OKKKKKKKKKKO",
+  "OKKKKKKKKKKO",
+  ".OO.KKKK.OO.",
+  "....OOOO....",
+  "..OO....OO..",
+];
+
+const DRAGON_GRID_1 = [
+  "C............C",
+  "CC..OOOOOO..CC",
+  "CCORRRRRRRRROO",
+  ".ORRRREERERRRO",
+  "OORRRRRRRRRRRO",
+  "ORRRCCCCCCRRRO",
+  "ORRRRRRRRRRRRO",
+  ".OORRRRRRRROO.",
+  "...OO....OO...",
+  "..OOO....OOO..",
+];
+const DRAGON_GRID_2 = [
+  "..............",
+  "C...OOOOOO...C",
+  "CCORRRRRRRRROO",
+  ".ORRRREERERRRO",
+  "OORRRRRRRRRRRO",
+  "ORRRCCCCCCRRRO",
+  "ORRRRRRRRRRRRO",
+  ".OORRRRRRRROO.",
+  "..OO......OO..",
+  ".OOO......OOO.",
+];
+
+const LAVA_ROCK_GRID = [
+  "...OOOOOO...",
+  "..ORRRRRRO..",
+  ".ORRLLRRRRO.",
+  "ORRLLRRRRRRO",
+  "ORRRRRLLRRRO",
+  "ORRRRLLRRRRO",
+  "OOOOOOOOOOOO",
+];
+
+SPRITES.fire_imp = [
+  createPixelSprite(IMP_GRID_1, { O: "#4a0e0e", R: "#fa5252", E: "#ffd43b", C: "#ff922b" }, 3),
+  createPixelSprite(IMP_GRID_2, { O: "#4a0e0e", R: "#fa5252", E: "#ffd43b", C: "#ff922b" }, 3),
+];
+SPRITES.obsidian_knight = [
+  createPixelSprite(KNIGHT_GRID_1, { O: "#14151a", K: "#343a40", E: "#ff6b6b", C: "#f03e3e" }, 3.4),
+  createPixelSprite(KNIGHT_GRID_2, { O: "#14151a", K: "#343a40", E: "#ff6b6b", C: "#f03e3e" }, 3.4),
+];
+SPRITES.lava_dragon = [
+  createPixelSprite(DRAGON_GRID_1, { C: "#ffd43b", O: "#3d0808", R: "#c92a2a", E: "#ffe066" }, 4.4),
+  createPixelSprite(DRAGON_GRID_2, { C: "#ffd43b", O: "#3d0808", R: "#e03131", E: "#fff3bf" }, 4.4),
+];
+SPRITES.obstacles.lava_rock = createPixelSprite(LAVA_ROCK_GRID, { O: "#212529", R: "#495057", L: "#ff6b6b" }, 4);

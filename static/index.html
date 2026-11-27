@@ -25,8 +25,8 @@
       width: 360px; background: #252834; padding: 12px; border-radius: 6px;
       display: flex; flex-direction: column; gap: 10px; height: 646px; box-sizing: border-box;
     }
-    .tabs { display: flex; gap: 4px; }
-    .tab-btn { flex: 1; padding: 7px 2px; font-size: 11px; font-weight: bold; }
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+    .tab-btn { padding: 6px 2px; font-size: 11px; font-weight: bold; }
     .tab-content { flex: 1; overflow-y: auto; padding-right: 2px; }
     .box { border-top: 1px solid #3b3f51; padding-top: 10px; margin-top: 10px; }
     .box h3, .section-title { margin: 0 0 8px 0; font-size: 13px; color: #ffd43b; display: flex; justify-content: space-between; align-items: center; }
@@ -53,8 +53,15 @@
     .chat-input-row { display: flex; gap: 6px; }
     .chat-zone { color: #a5d8ff; }
     .chat-global { color: #ffd43b; }
+    .chat-party { color: #63e6be; font-weight: bold; }
+    .chat-guild { color: #8ce99a; font-weight: bold; }
     .chat-whisper { color: #f783ac; font-weight: bold; }
     .chat-system { color: #69db7c; font-weight: bold; }
+    .invite-banner {
+      background: #2b3040; border: 1px solid #63e6be; border-radius: 4px;
+      padding: 6px 8px; margin-bottom: 8px; font-size: 12px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
   </style>
 </head>
 <body>
@@ -82,7 +89,7 @@
     <div class="left-col">
       <canvas id="gameCanvas" width="800" height="500"></canvas>
       <div class="hint">
-        <span>이동: WASD | 공격: Space | 스킬: Q/E | 물약: 1 | 대화: F | 채팅: Enter (/w 닉네임, /all)</span>
+        <span>이동: WASD | 공격: Space | 스킬: Q/E | 물약: 1 | 대화: F | 채팅: Enter (/p 파티, /g 길드, /w 닉네임, /all)</span>
         <span id="systemLog"></span>
       </div>
 
@@ -93,9 +100,11 @@
         <div class="chat-input-row">
           <select id="chatChannel">
             <option value="zone">맵 채팅</option>
+            <option value="party">파티 채팅</option>
+            <option value="guild">길드 채팅</option>
             <option value="global">전체 채팅</option>
           </select>
-          <input id="chatInput" placeholder="메시지 (전체: /all 내용, 귓속말: /w 닉네임 내용)" style="flex:1;" maxlength="120" />
+          <input id="chatInput" placeholder="메시지 (/p 파티, /g 길드, /w 닉네임, /all 전체)" style="flex:1;" maxlength="120" />
           <button onclick="sendChat()">전송</button>
         </div>
       </div>
@@ -112,7 +121,9 @@
         <button id="tabBtnInv" class="tab-btn" onclick="switchTab('inv')">🎒 인벤/제작</button>
         <button id="tabBtnTown" class="tab-btn btn-sub" onclick="switchTab('town')">🏘️ 마을/강화</button>
         <button id="tabBtnMarket" class="tab-btn btn-sub" onclick="switchTab('market')">⚖️ 거래소</button>
-        <button id="tabBtnRank" class="tab-btn btn-sub" onclick="switchTab('rank')">👥 유저/랭킹</button>
+        <button id="tabBtnSocial" class="tab-btn btn-sub" onclick="switchTab('social')">🤝 파티/길드</button>
+        <button id="tabBtnBook" class="tab-btn btn-sub" onclick="switchTab('book')">📖 몬스터도감</button>
+        <button id="tabBtnRank" class="tab-btn btn-sub" onclick="switchTab('rank')">🏆 유저/랭킹</button>
       </div>
 
       <div id="tabInv" class="tab-content">
@@ -159,6 +170,30 @@
           <input id="marketSearch" placeholder="아이템 검색..." style="flex:1; font-size:12px; padding:4px 6px;" oninput="refreshMarket()" />
         </div>
         <div id="marketList">매물이 없습니다.</div>
+      </div>
+
+      <div id="tabSocial" class="tab-content" style="display:none;">
+        <div id="partyInviteArea"></div>
+        <div class="section-title" style="color:#63e6be;">
+          <span>🤝 파티 사냥 (같은 맵 인당 경험치 +20%!)</span>
+        </div>
+        <div id="partyPanel">접속 후 표시됩니다.</div>
+
+        <div class="box">
+          <h3 style="color:#8ce99a;">
+            <span>🏰 길드</span>
+            <button class="btn-sm btn-sub" onclick="refreshGuilds()">새로고침</button>
+          </h3>
+          <div id="guildPanel">접속 후 표시됩니다.</div>
+        </div>
+      </div>
+
+      <div id="tabBook" class="tab-content" style="display:none;">
+        <div class="section-title" style="color:#ffa94d;">
+          <span>📖 몬스터 도감</span>
+          <span id="bookCount" style="font-size:11px; color:#adb5bd;"></span>
+        </div>
+        <div id="bestiaryList">접속 후 표시됩니다.</div>
       </div>
 
       <div id="tabRank" class="tab-content" style="display:none;">
