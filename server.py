@@ -1,0 +1,1394 @@
+import asyncio
+import math
+import os
+import random
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import Dict
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from supabase import AsyncClient, acreate_client
+
+load_dotenv()
+
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
+
+MAP_WIDTH = 800
+MAP_HEIGHT = 500
+BASE_ATK = 15
+BASE_MAX_HP = 100
+BASE_SPEED = 175.0
+TICK_RATE = 20
+
+ENHANCE_TABLE = {
+    0: {"gold": 50,  "ore": 1, "core": 0, "rate": 0.95},
+    1: {"gold": 100, "ore": 2, "core": 0, "rate": 0.85},
+    2: {"gold": 160, "ore": 3, "core": 0, "rate": 0.75},
+    3: {"gold": 250, "ore": 4, "core": 1, "rate": 0.60},
+    4: {"gold": 400, "ore": 5, "core": 1, "rate": 0.50},
+    5: {"gold": 600, "ore": 6, "core": 2, "rate": 0.40},
+    6: {"gold": 900, "ore": 8, "core": 3, "rate": 0.30},
+}
+
+SHOP_ITEMS = {
+    "hp_potion": {"item_id": "hp_potion", "price": 40},
+}
+
+QUESTS = {
+    "quest_slime": {
+        "id": "quest_slime",
+        "title": "초원 슬라임 소탕",
+        "target_type": "slime",
+        "target_name": "초원 슬라임",
+        "target_count": 5,
+        "gold": 120,
+        "exp": 90,
+        "item_id": None,
+        "item_qty": 0,
+        "reward_text": "120G + 90 EXP",
+    },
+    "quest_golem": {
+        "id": "quest_golem",
+        "title": "철광산의 위협",
+        "target_type": "golem",
+        "target_name": "철 골렘",
+        "target_count": 3,
+        "gold": 280,
+        "exp": 200,
+        "item_id": "hp_potion",
+        "item_qty": 2,
+        "reward_text": "280G + 200 EXP + 체력 물약 2개",
+    },
+    "quest_boss": {
+        "id": "quest_boss",
+        "title": "고대 유적의 주인",
+        "target_type": "ancient_golem",
+        "target_name": "고대 골렘(보스)",
+        "target_count": 1,
+        "gold": 600,
+        "exp": 450,
+        "item_id": "golem_core",
+        "item_qty": 1,
+        "reward_text": "600G + 450 EXP + 골렘 핵 1개",
+    },
+}
+
+ZONES = {
+    "town": {
+        "name": "평화로운 마을 & 초원",
+        "theme": "town",
+        "safe_x": 180,
+        "npcs": [
+            {"id": "merchant",   "name": "💰 상인 포포",     "x": 52,  "y": 125, "role": "shop"},
+            {"id": "blacksmith", "name": "⚒️ 대장장이 토르", "x": 135, "y": 125, "role": "forge"},
+            {"id": "elder",      "name": "📜 마을 장로",     "x": 52,  "y": 370, "role": "quest"},
+        ],
+        "portals": [
+            {"x": 755, "y": 250, "target_zone": "mine", "spawn_x": 105, "spawn_y": 250, "label": "어두운 철광산 →"},
+        ],
+        "obstacles": [
+            {"x": 270, "y": 115, "w": 32, "h": 28, "type": "tree"},
+            {"x": 450, "y": 385, "w": 32, "h": 28, "type": "tree"},
+            {"x": 585, "y": 125, "w": 32, "h": 28, "type": "tree"},
+            {"x": 320, "y": 365, "w": 32, "h": 28, "type": "tree"},
+        ],
+        "spawns": [
+            ("slime_0", "slime", 240, 680),
+            ("slime_1", "slime", 240, 680),
+            ("slime_2", "slime", 240, 680),
+            ("slime_3", "slime", 240, 680),
+        ],
+    },
+    "mine": {
+        "name": "어두운 철광산",
+        "theme": "mine",
+        "safe_x": 0,
+        "npcs": [],
+        "portals": [
+            {"x": 45, "y": 250, "target_zone": "town", "spawn_x": 695, "spawn_y": 250, "label": "← 마을 초원"},
+            {"x": 755, "y": 250, "target_zone": "ruins", "spawn_x": 105, "spawn_y": 250, "label": "고대 유적지 →"},
+        ],
+        "obstacles": [
+            {"x": 250, "y": 130, "w": 34, "h": 30, "type": "crystal"},
+            {"x": 380, "y": 370, "w": 34, "h": 30, "type": "crystal"},
+            {"x": 540, "y": 135, "w": 34, "h": 30, "type": "crystal"},
+            {"x": 620, "y": 365, "w": 34, "h": 30, "type": "crystal"},
+        ],
+        "spawns": [
+            ("bat_0", "bat", 140, 660),
+            ("bat_1", "bat", 140, 660),
+            ("bat_2", "bat", 140, 660),
+            ("golem_0", "golem", 220, 680),
+            ("golem_1", "golem", 220, 680),
+            ("golem_2", "golem", 220, 680),
+        ],
+    },
+    "ruins": {
+        "name": "고대 유적지 (보스존)",
+        "theme": "ruins",
+        "safe_x": 0,
+        "npcs": [],
+        "portals": [
+            {"x": 45, "y": 250, "target_zone": "mine", "spawn_x": 695, "spawn_y": 250, "label": "← 어두운 철광산"},
+        ],
+        "obstacles": [
+            {"x": 240, "y": 130, "w": 30, "h": 32, "type": "pillar"},
+            {"x": 240, "y": 370, "w": 30, "h": 32, "type": "pillar"},
+            {"x": 500, "y": 120, "w": 30, "h": 32, "type": "pillar"},
+            {"x": 500, "y": 380, "w": 30, "h": 32, "type": "pillar"},
+        ],
+        "spawns": [
+            ("ruin_golem_0", "golem", 180, 560),
+            ("ruin_golem_1", "golem", 180, 560),
+            ("ruin_bat_0", "bat", 180, 620),
+            ("ancient_0", "ancient_golem", 560, 720),
+        ],
+    },
+}
+
+MONSTER_TEMPLATES = {
+    "slime":         {"name": "초원 슬라임",     "hp": 45,  "atk": 7,  "exp": 24,  "speed": 42.0, "respawn": 3.0, "flying": False},
+    "bat":           {"name": "동굴 박쥐",       "hp": 65,  "atk": 12, "exp": 42,  "speed": 75.0, "respawn": 3.5, "flying": True},
+    "golem":         {"name": "철 골렘",         "hp": 120, "atk": 17, "exp": 85,  "speed": 48.0, "respawn": 4.0, "flying": False},
+    "ancient_golem": {"name": "고대 골렘(보스)", "hp": 280, "atk": 28, "exp": 260, "speed": 58.0, "respawn": 7.0, "flying": False},
+}
+
+supabase: AsyncClient | None = None
+http_client: httpx.AsyncClient | None = None
+items_cache: Dict[str, dict] = {}
+connected_clients: Dict[str, WebSocket] = {}
+players_state: Dict[str, dict] = {}
+monsters_state: Dict[str, Dict[str, dict]] = {z: {} for z in ZONES}
+projectiles_state: Dict[str, list] = {z: [] for z in ZONES}
+
+
+def collides_obstacle(x: float, y: float, obstacles: list, radius: float = 12.0) -> bool:
+    for ob in obstacles:
+        if abs(x - ob["x"]) < (ob["w"] / 2 + radius) and abs(y - ob["y"]) < (ob["h"] / 2 + radius):
+            return True
+    return False
+
+
+def get_zone_info(zone_id: str) -> dict:
+    z = ZONES[zone_id]
+    return {
+        "id": zone_id,
+        "name": z["name"],
+        "theme": z["theme"],
+        "safe_x": z["safe_x"],
+        "npcs": z.get("npcs", []),
+        "portals": z["portals"],
+        "obstacles": z["obstacles"],
+    }
+
+
+def get_online_users_snapshot() -> list:
+    return [
+        {
+            "id": pid,
+            "username": p["username"],
+            "level": p["level"],
+            "zone_name": ZONES[p["zone"]]["name"],
+        }
+        for pid, p in players_state.items()
+    ]
+
+
+def spawn_monster(zone_id: str, mid: str, mtype: str, min_x: int, max_x: int):
+    tpl = MONSTER_TEMPLATES[mtype]
+    obstacles = ZONES[zone_id]["obstacles"]
+    x, y = float(min_x), 250.0
+    for _ in range(20):
+        tx = random.randint(min_x, max_x)
+        ty = random.randint(60, MAP_HEIGHT - 80)
+        if tpl["flying"] or not collides_obstacle(tx, ty, obstacles, radius=24):
+            x, y = float(tx), float(ty)
+            break
+
+    return {
+        "id": mid,
+        "type": mtype,
+        "name": tpl["name"],
+        "min_x": min_x,
+        "max_x": max_x,
+        "x": x,
+        "y": y,
+        "hp": tpl["hp"],
+        "max_hp": tpl["hp"],
+        "atk": tpl["atk"],
+        "exp": tpl["exp"],
+        "speed": tpl["speed"],
+        "flying": tpl["flying"],
+        "respawn_sec": tpl["respawn"],
+        "facing": "left",
+        "alive": True,
+        "respawn_at": 0.0,
+        "next_attack": 0.0,
+        "vx": 0.0,
+        "vy": 0.0,
+        "next_move_change": time.time() + random.uniform(1.0, 2.5),
+    }
+
+
+def init_monsters():
+    for zone_id, z in ZONES.items():
+        for mid, mtype, min_x, max_x in z["spawns"]:
+            monsters_state[zone_id][mid] = spawn_monster(zone_id, mid, mtype, min_x, max_x)
+
+
+def compute_stats(player_row: dict) -> dict:
+    level = int(player_row.get("level", 1))
+    exp = int(player_row.get("exp", 0))
+    next_exp = level * 100
+    w_plus = int(player_row.get("weapon_plus", 0))
+    a_plus = int(player_row.get("armor_plus", 0))
+
+    atk = BASE_ATK + (level - 1) * 3
+    max_hp = BASE_MAX_HP + (level - 1) * 20
+    speed = BASE_SPEED + min(45.0, (level - 1) * 2.0)
+
+    w_id = player_row.get("equipped_weapon")
+    a_id = player_row.get("equipped_armor")
+    weapon_info = items_cache.get(w_id) if w_id else None
+    armor_info = items_cache.get(a_id) if a_id else None
+
+    if weapon_info:
+        atk += weapon_info.get("atk_bonus", 0) + (w_plus * 4)
+        max_hp += weapon_info.get("hp_bonus", 0)
+        speed += weapon_info.get("spd_bonus", 0)
+    if armor_info:
+        atk += armor_info.get("atk_bonus", 0)
+        max_hp += armor_info.get("hp_bonus", 0) + (a_plus * 25)
+        speed += armor_info.get("spd_bonus", 0)
+
+    return {
+        "level": level,
+        "exp": exp,
+        "next_exp": next_exp,
+        "atk": atk,
+        "max_hp": max_hp,
+        "speed": speed,
+        "equipped_weapon": w_id,
+        "equipped_armor": a_id,
+        "weapon_plus": w_plus,
+        "armor_plus": a_plus,
+        "weapon_info": weapon_info,
+        "armor_info": armor_info,
+        "next_weapon_enhance": ENHANCE_TABLE.get(w_plus),
+        "next_armor_enhance": ENHANCE_TABLE.get(a_plus),
+    }
+
+
+async def sync_online_player_stats(player_id: str):
+    if not supabase:
+        return None
+    p_res = await supabase.table("players").select("*").eq("id", player_id).single().execute()
+    stats = compute_stats(p_res.data)
+    p = players_state.get(player_id)
+    if p:
+        p["level"] = stats["level"]
+        p["exp"] = stats["exp"]
+        p["next_exp"] = stats["next_exp"]
+        p["atk"] = stats["atk"]
+        p["max_hp"] = stats["max_hp"]
+        p["hp"] = min(p["hp"], stats["max_hp"])
+        p["speed"] = stats["speed"]
+        p["equipped_weapon"] = stats["equipped_weapon"]
+        p["equipped_armor"] = stats["equipped_armor"]
+        p["weapon_plus"] = stats["weapon_plus"]
+        p["armor_plus"] = stats["armor_plus"]
+    return p_res.data, stats
+
+
+async def process_levelup_feedback(player_id: str, username: str, loot_res_data):
+    if isinstance(loot_res_data, dict) and loot_res_data.get("leveled_up"):
+        _, stats = await sync_online_player_stats(player_id)
+        p = players_state.get(player_id)
+        if p:
+            p["hp"] = p["max_hp"]
+            await broadcast_to_zone(p["zone"], {
+                "type": "levelup",
+                "player_id": player_id,
+                "username": username,
+                "level": stats["level"],
+                "x": p["x"],
+                "y": p["y"],
+            })
+        await broadcast_online_list()
+        ws = connected_clients.get(player_id)
+        if ws:
+            await ws.send_json({
+                "type": "system",
+                "text": f"🎊 레벨 업! Lv.{stats['level']} 달성! (공격력/최대체력 상승 & 체력 회복)",
+            })
+        if stats["level"] % 5 == 0:
+            await broadcast_all({
+                "type": "chat",
+                "channel": "system",
+                "sender": "공지",
+                "text": f"🌟 [{username}]님이 Lv.{stats['level']}을 달성했습니다!",
+            })
+
+
+async def broadcast_to_zone(zone_id: str, message: dict):
+    dead_ids = []
+    for pid, ws in list(connected_clients.items()):
+        p = players_state.get(pid)
+        if not p or p["zone"] != zone_id:
+            continue
+        try:
+            await ws.send_json(message)
+        except Exception:
+            dead_ids.append(pid)
+    for pid in dead_ids:
+        connected_clients.pop(pid, None)
+        players_state.pop(pid, None)
+
+
+async def broadcast_all(message: dict):
+    dead_ids = []
+    for pid, ws in list(connected_clients.items()):
+        try:
+            await ws.send_json(message)
+        except Exception:
+            dead_ids.append(pid)
+    for pid in dead_ids:
+        connected_clients.pop(pid, None)
+        players_state.pop(pid, None)
+
+
+async def broadcast_online_list():
+    await broadcast_all({"type": "online_list", "users": get_online_users_snapshot()})
+
+
+async def verify_jwt_and_get_player(token: str) -> dict:
+    if not token or not http_client or not supabase:
+        raise HTTPException(401, "로그인이 필요합니다.")
+
+    resp = await http_client.get(
+        f"{SUPABASE_URL}/auth/v1/user",
+        headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {token}"},
+    )
+    if resp.status_code != 200:
+        raise HTTPException(401, "인증 세션이 만료되었거나 유효하지 않습니다.")
+
+    auth_user = resp.json()
+    auth_id = auth_user["id"]
+
+    res = await supabase.table("players").select("*").eq("auth_id", auth_id).execute()
+    if res.data:
+        return res.data[0]
+
+    meta_name = (auth_user.get("user_metadata") or {}).get("username") or auth_user.get("email", "모험가").split("@")[0]
+    created = await supabase.table("players").insert({
+        "id": auth_id,
+        "auth_id": auth_id,
+        "username": meta_name,
+    }).execute()
+    return created.data[0]
+
+
+async def get_current_player(authorization: str | None = Header(default=None)) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(401, "인증 토큰이 없습니다.")
+    token = authorization.split(" ", 1)[1].strip()
+    return await verify_jwt_and_get_player(token)
+
+
+async def update_active_quests_on_kill(player_id: str, monster_type: str):
+    if not supabase:
+        return
+    try:
+        q_res = (
+            await supabase.table("player_quests")
+            .select("*")
+            .eq("player_id", player_id)
+            .eq("status", "active")
+            .execute()
+        )
+        updated_any = False
+        for row in q_res.data:
+            q_cfg = QUESTS.get(row["quest_id"])
+            if q_cfg and q_cfg["target_type"] == monster_type and row["progress"] < q_cfg["target_count"]:
+                new_prog = row["progress"] + 1
+                await supabase.table("player_quests").update({"progress": new_prog}).eq("id", row["id"]).execute()
+                updated_any = True
+                if new_prog == q_cfg["target_count"]:
+                    ws = connected_clients.get(player_id)
+                    if ws:
+                        await ws.send_json({
+                            "type": "system",
+                            "text": f"📜 퀘스트 [{q_cfg['title']}] 완료! 마을 장로에게 보상을 받으세요.",
+                        })
+        if updated_any:
+            ws = connected_clients.get(player_id)
+            if ws:
+                await ws.send_json({"type": "quest_update"})
+    except Exception as e:
+        print("Quest update error:", e)
+
+
+async def handle_kill_reward(player_id: str, username: str, zone_id: str, monster_type: str, exp_gain: int, mx: float, my: float):
+    if not supabase:
+        return
+
+    drop_item = None
+    if monster_type == "ancient_golem":
+        gold = random.randint(65, 120)
+        drop_item = "golem_core" if random.random() < 0.90 else "iron_ore"
+    elif monster_type == "golem":
+        gold = random.randint(25, 48)
+        r = random.random()
+        if r < 0.25:
+            drop_item = "golem_core"
+        elif r < 0.80:
+            drop_item = "iron_ore"
+    elif monster_type == "bat":
+        gold = random.randint(18, 32)
+        r = random.random()
+        if r < 0.45:
+            drop_item = "iron_ore"
+        elif r < 0.80:
+            drop_item = "herb"
+    else:
+        gold = random.randint(10, 22)
+        r = random.random()
+        if r < 0.55:
+            drop_item = "slime_gel"
+        elif r < 0.85:
+            drop_item = "herb"
+
+    drop_name = items_cache[drop_item]["name"] if drop_item and drop_item in items_cache else ""
+
+    try:
+        res = await supabase.rpc(
+            "grant_loot",
+            {
+                "p_player_id": player_id,
+                "p_gold": gold,
+                "p_item_id": drop_item,
+                "p_qty": 1 if drop_item else 0,
+                "p_exp": exp_gain,
+            },
+        ).execute()
+
+        ws = connected_clients.get(player_id)
+        if ws:
+            text = f"+{gold}G +{exp_gain}EXP" + (f", {drop_name}!" if drop_name else "")
+            await ws.send_json({"type": "loot", "text": text, "x": mx, "y": my})
+
+        await process_levelup_feedback(player_id, username, res.data)
+        await update_active_quests_on_kill(player_id, monster_type)
+
+        if monster_type == "ancient_golem":
+            await broadcast_all({
+                "type": "chat",
+                "channel": "system",
+                "sender": "공지",
+                "text": f"🎉 [{username}]님이 고대 골렘(보스)을 처치했습니다!",
+            })
+    except Exception as e:
+        print("Loot DB error:", e)
+
+
+async def damage_monster(zone_id: str, m: dict, dmg: int, player_id: str, username: str, now: float):
+    m["hp"] -= dmg
+    await broadcast_to_zone(zone_id, {
+        "type": "hit",
+        "x": m["x"],
+        "y": m["y"],
+        "dmg": dmg,
+        "target": "monster",
+    })
+    if m["hp"] <= 0:
+        m["alive"] = False
+        m["respawn_at"] = now + m["respawn_sec"]
+        asyncio.create_task(
+            handle_kill_reward(player_id, username, zone_id, m["type"], m["exp"], m["x"], m["y"])
+        )
+
+
+async def game_loop():
+    dt = 1.0 / TICK_RATE
+    while True:
+        now = time.time()
+        zone_changed = False
+
+        for pid, p in list(players_state.items()):
+            zone_id = p["zone"]
+            z_cfg = ZONES[zone_id]
+            obstacles = z_cfg["obstacles"]
+            spd = p["speed"]
+
+            nx = max(20, min(MAP_WIDTH - 20, p["x"] + p["dx"] * spd * dt))
+            if not collides_obstacle(nx, p["y"], obstacles):
+                p["x"] = nx
+            ny = max(20, min(MAP_HEIGHT - 55, p["y"] + p["dy"] * spd * dt))
+            if not collides_obstacle(p["x"], ny, obstacles):
+                p["y"] = ny
+
+            if p["attack_anim"] > 0:
+                p["attack_anim"] = max(0.0, p["attack_anim"] - dt)
+            if p["spin_anim"] > 0:
+                p["spin_anim"] = max(0.0, p["spin_anim"] - dt)
+
+            if now >= p["portal_cooldown"]:
+                for portal in z_cfg["portals"]:
+                    if math.hypot(p["x"] - portal["x"], p["y"] - portal["y"]) <= 26:
+                        target_z = portal["target_zone"]
+                        p["zone"] = target_z
+                        p["x"] = float(portal["spawn_x"])
+                        p["y"] = float(portal["spawn_y"])
+                        p["portal_cooldown"] = now + 1.5
+                        zone_changed = True
+                        ws = connected_clients.get(pid)
+                        if ws:
+                            await ws.send_json({"type": "zone_info", "zone": get_zone_info(target_z), "portal": True})
+                        break
+
+        for zone_id, z_cfg in ZONES.items():
+            safe_x = z_cfg["safe_x"]
+            obstacles = z_cfg["obstacles"]
+            zone_players = {pid: p for pid, p in players_state.items() if p["zone"] == zone_id}
+            zone_monsters = monsters_state[zone_id]
+
+            alive_projectiles = []
+            for proj in projectiles_state[zone_id]:
+                if now >= proj["expires_at"]:
+                    continue
+                proj["x"] += proj["vx"] * dt
+                proj["y"] += proj["vy"] * dt
+                if not (0 <= proj["x"] <= MAP_WIDTH and 0 <= proj["y"] <= MAP_HEIGHT):
+                    continue
+                if collides_obstacle(proj["x"], proj["y"], obstacles, radius=4):
+                    continue
+
+                hit_monster = False
+                for m in zone_monsters.values():
+                    if not m["alive"]:
+                        continue
+                    if math.hypot(m["x"] - proj["x"], m["y"] - proj["y"]) <= 28:
+                        await damage_monster(zone_id, m, proj["dmg"], proj["owner_id"], proj["owner_name"], now)
+                        hit_monster = True
+                        break
+                if not hit_monster:
+                    alive_projectiles.append(proj)
+            projectiles_state[zone_id] = alive_projectiles
+
+            for mid, m in zone_monsters.items():
+                if not m["alive"]:
+                    if now >= m["respawn_at"]:
+                        zone_monsters[mid] = spawn_monster(zone_id, mid, m["type"], m["min_x"], m["max_x"])
+                    continue
+
+                nearest_p = None
+                nearest_dist = 180.0
+                for pid, p in zone_players.items():
+                    if safe_x > 0 and p["x"] < safe_x:
+                        continue
+                    d = math.hypot(p["x"] - m["x"], p["y"] - m["y"])
+                    if d < nearest_dist:
+                        nearest_dist = d
+                        nearest_p = (pid, p)
+
+                if nearest_p:
+                    pid, target = nearest_p
+                    if nearest_dist > 30:
+                        m["vx"] = ((target["x"] - m["x"]) / nearest_dist) * m["speed"]
+                        m["vy"] = ((target["y"] - m["y"]) / nearest_dist) * m["speed"]
+                    else:
+                        m["vx"] = 0.0
+                        m["vy"] = 0.0
+                        if now >= m["next_attack"]:
+                            m["next_attack"] = now + 1.15
+                            target["hp"] -= m["atk"]
+                            await broadcast_to_zone(zone_id, {
+                                "type": "hit",
+                                "x": target["x"],
+                                "y": target["y"],
+                                "dmg": m["atk"],
+                                "target": "player",
+                            })
+                            if target["hp"] <= 0:
+                                target["hp"] = target["max_hp"]
+                                target["zone"] = "town"
+                                target["x"] = 75.0
+                                target["y"] = 250.0
+                                target["portal_cooldown"] = now + 1.5
+                                zone_changed = True
+                                ws = connected_clients.get(pid)
+                                if ws:
+                                    await ws.send_json({"type": "zone_info", "zone": get_zone_info("town"), "portal": True})
+                                    await ws.send_json({
+                                        "type": "system",
+                                        "text": "체력이 0이 되어 마을(안전지대)에서 부활했습니다!",
+                                    })
+                else:
+                    if now >= m["next_move_change"]:
+                        m["vx"] = random.choice([-35, 0, 35])
+                        m["vy"] = random.choice([-35, 0, 35])
+                        m["next_move_change"] = now + random.uniform(1.2, 2.8)
+
+                if m["vx"] < 0:
+                    m["facing"] = "left"
+                elif m["vx"] > 0:
+                    m["facing"] = "right"
+
+                mx_new = m["x"] + m["vx"] * dt
+                my_new = m["y"] + m["vy"] * dt
+                min_bound_x = (safe_x + 25) if safe_x > 0 else 30
+
+                if mx_new < min_bound_x or mx_new > MAP_WIDTH - 30:
+                    m["vx"] *= -1
+                    mx_new = max(min_bound_x, min(MAP_WIDTH - 30, mx_new))
+                if my_new < 30 or my_new > MAP_HEIGHT - 60:
+                    m["vy"] *= -1
+                    my_new = max(30, min(MAP_HEIGHT - 60, my_new))
+
+                if m["flying"] or not collides_obstacle(mx_new, m["y"], obstacles, radius=14):
+                    m["x"] = mx_new
+                else:
+                    m["vx"] *= -1
+                if m["flying"] or not collides_obstacle(m["x"], my_new, obstacles, radius=14):
+                    m["y"] = my_new
+                else:
+                    m["vy"] *= -1
+
+            if zone_players:
+                boss_status = None
+                if zone_id == "ruins" and "ancient_0" in zone_monsters:
+                    boss = zone_monsters["ancient_0"]
+                    boss_status = {
+                        "alive": boss["alive"],
+                        "respawn_in": max(0.0, round(boss["respawn_at"] - now, 1)) if not boss["alive"] else 0.0,
+                    }
+
+                await broadcast_to_zone(zone_id, {
+                    "type": "state",
+                    "players": list(zone_players.values()),
+                    "monsters": [m for m in zone_monsters.values() if m["alive"]],
+                    "projectiles": [
+                        {"x": pr["x"], "y": pr["y"], "vx": pr["vx"], "vy": pr["vy"]}
+                        for pr in projectiles_state[zone_id]
+                    ],
+                    "boss_status": boss_status,
+                })
+
+        if zone_changed:
+            await broadcast_online_list()
+
+        await asyncio.sleep(dt)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global supabase, http_client
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        raise RuntimeError(".env 파일에 SUPABASE_URL과 SUPABASE_KEY를 설정해주세요.")
+    supabase = await acreate_client(SUPABASE_URL, SUPABASE_KEY)
+    http_client = httpx.AsyncClient(timeout=10.0)
+
+    res = await supabase.table("items").select("*").execute()
+    for item in res.data:
+        items_cache[item["id"]] = item
+
+    init_monsters()
+    loop_task = asyncio.create_task(game_loop())
+    yield
+    loop_task.cancel()
+    await http_client.aclose()
+
+
+app = FastAPI(lifespan=lifespan)
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+
+@app.get("/")
+async def root():
+    return FileResponse("static/index.html")
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "online": len(players_state)}
+
+
+# --- Pydantic 모델 ---
+
+class SignupReq(BaseModel):
+    email: str
+    password: str
+    username: str
+
+class LoginReq(BaseModel):
+    email: str
+    password: str
+
+class CraftReq(BaseModel):
+    recipe_id: str
+
+class EquipReq(BaseModel):
+    item_id: str
+
+class UnequipReq(BaseModel):
+    slot: str
+
+class UseItemReq(BaseModel):
+    item_id: str
+
+class MarketListReq(BaseModel):
+    item_id: str
+    quantity: int
+    total_price: int
+
+class MarketActionReq(BaseModel):
+    listing_id: str
+
+class ShopBuyReq(BaseModel):
+    item_id: str
+    quantity: int = 1
+
+class ShopSellReq(BaseModel):
+    item_id: str
+    quantity: int = 1
+
+class EnhanceReq(BaseModel):
+    slot: str
+
+class QuestActionReq(BaseModel):
+    quest_id: str
+
+
+# --- Auth API ---
+
+@app.post("/api/auth/signup")
+async def signup(req: SignupReq):
+    email = req.email.strip().lower()
+    password = req.password
+    username = req.username.strip()
+
+    if "@" not in email:
+        raise HTTPException(400, "올바른 이메일 주소를 입력해주세요.")
+    if len(password) < 6:
+        raise HTTPException(400, "비밀번호는 6자 이상이어야 합니다.")
+    if not (2 <= len(username) <= 12):
+        raise HTTPException(400, "닉네임은 2~12자여야 합니다.")
+
+    dup = await supabase.table("players").select("id").eq("username", username).execute()
+    if dup.data:
+        raise HTTPException(400, "이미 사용 중인 닉네임입니다.")
+
+    try:
+        auth_res = await supabase.auth.admin.create_user({
+            "email": email,
+            "password": password,
+            "email_confirm": True,
+            "user_metadata": {"username": username},
+        })
+        auth_user = auth_res.user
+    except Exception as e:
+        raise HTTPException(400, f"회원가입 실패 (이미 가입된 이메일일 수 있습니다): {e}")
+
+    player_row = await supabase.table("players").insert({
+        "id": auth_user.id,
+        "auth_id": auth_user.id,
+        "username": username,
+    }).execute()
+
+    token_resp = await http_client.post(
+        f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
+        headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
+        json={"email": email, "password": password},
+    )
+    if token_resp.status_code != 200:
+        raise HTTPException(400, "계정은 생성되었으나 로그인에 실패했습니다.")
+
+    return {"access_token": token_resp.json()["access_token"], "player": player_row.data[0]}
+
+
+@app.post("/api/auth/login")
+async def login(req: LoginReq):
+    email = req.email.strip().lower()
+    resp = await http_client.post(
+        f"{SUPABASE_URL}/auth/v1/token?grant_type=password",
+        headers={"apikey": SUPABASE_KEY, "Content-Type": "application/json"},
+        json={"email": email, "password": req.password},
+    )
+    if resp.status_code != 200:
+        raise HTTPException(401, "이메일 또는 비밀번호가 올바르지 않습니다.")
+
+    data = resp.json()
+    player = await verify_jwt_and_get_player(data["access_token"])
+    return {"access_token": data["access_token"], "player": player}
+
+
+# --- 보호된 게임 API ---
+
+@app.get("/api/player/me")
+async def get_my_data(player: dict = Depends(get_current_player)):
+    player_id = player["id"]
+    inv_res = (
+        await supabase.table("inventory")
+        .select("item_id, quantity, items(*)")
+        .eq("player_id", player_id)
+        .gt("quantity", 0)
+        .execute()
+    )
+    q_res = (
+        await supabase.table("player_quests")
+        .select("*")
+        .eq("player_id", player_id)
+        .execute()
+    )
+    q_map = {row["quest_id"]: row for row in q_res.data}
+    quests_merged = []
+    for qid, qcfg in QUESTS.items():
+        pq = q_map.get(qid, {"status": "idle", "progress": 0, "completed_count": 0})
+        quests_merged.append({
+            **qcfg,
+            "status": pq["status"],
+            "progress": pq["progress"],
+            "completed_count": pq["completed_count"],
+        })
+
+    stats = compute_stats(player)
+    online_p = players_state.get(player_id)
+    current_hp = online_p["hp"] if online_p else stats["max_hp"]
+    return {
+        "player": player,
+        "stats": stats,
+        "current_hp": current_hp,
+        "inventory": inv_res.data,
+        "quests": quests_merged,
+    }
+
+
+@app.post("/api/craft")
+async def craft_item(req: CraftReq, player: dict = Depends(get_current_player)):
+    try:
+        res = await supabase.rpc(
+            "craft_item", {"p_player_id": player["id"], "p_recipe_id": req.recipe_id}
+        ).execute()
+        return {"ok": True, "crafted": res.data}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/equip")
+async def equip_item(req: EquipReq, player: dict = Depends(get_current_player)):
+    try:
+        await supabase.rpc(
+            "equip_item", {"p_player_id": player["id"], "p_item_id": req.item_id}
+        ).execute()
+        await sync_online_player_stats(player["id"])
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/unequip")
+async def unequip_item(req: UnequipReq, player: dict = Depends(get_current_player)):
+    try:
+        await supabase.rpc(
+            "unequip_item", {"p_player_id": player["id"], "p_slot": req.slot}
+        ).execute()
+        await sync_online_player_stats(player["id"])
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/use")
+async def use_item(req: UseItemReq, player: dict = Depends(get_current_player)):
+    try:
+        res = await supabase.rpc(
+            "use_consumable", {"p_player_id": player["id"], "p_item_id": req.item_id}
+        ).execute()
+        heal = int(res.data or 0)
+        p = players_state.get(player["id"])
+        if p and heal > 0:
+            p["hp"] = min(p["max_hp"], p["hp"] + heal)
+            await broadcast_to_zone(p["zone"], {"type": "heal", "x": p["x"], "y": p["y"], "amount": heal})
+        return {"ok": True, "heal": heal}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+def ensure_in_town(player_id: str):
+    p = players_state.get(player_id)
+    if p and p["zone"] != "town":
+        raise HTTPException(400, "마을(안전지대)로 이동한 뒤 이용할 수 있습니다.")
+
+
+@app.post("/api/shop/buy")
+async def shop_buy(req: ShopBuyReq, player: dict = Depends(get_current_player)):
+    ensure_in_town(player["id"])
+    cfg = SHOP_ITEMS.get(req.item_id)
+    if not cfg:
+        raise HTTPException(400, "상점에서 판매하지 않는 물품입니다.")
+    try:
+        await supabase.rpc(
+            "npc_buy_item",
+            {
+                "p_player_id": player["id"],
+                "p_item_id": req.item_id,
+                "p_qty": req.quantity,
+                "p_unit_price": cfg["price"],
+            },
+        ).execute()
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/shop/sell")
+async def shop_sell(req: ShopSellReq, player: dict = Depends(get_current_player)):
+    ensure_in_town(player["id"])
+    try:
+        res = await supabase.rpc(
+            "npc_sell_item",
+            {
+                "p_player_id": player["id"],
+                "p_item_id": req.item_id,
+                "p_qty": req.quantity,
+            },
+        ).execute()
+        return {"ok": True, "earned": res.data}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/enhance")
+async def enhance_gear(req: EnhanceReq, player: dict = Depends(get_current_player)):
+    ensure_in_town(player["id"])
+    if req.slot not in ("weapon", "armor"):
+        raise HTTPException(400, "잘못된 슬롯입니다.")
+
+    cur_plus = int(player.get("weapon_plus" if req.slot == "weapon" else "armor_plus", 0))
+    cost = ENHANCE_TABLE.get(cur_plus)
+    if not cost:
+        raise HTTPException(400, "이미 최대 강화(+7)입니다.")
+
+    try:
+        res = await supabase.rpc(
+            "enhance_slot",
+            {
+                "p_player_id": player["id"],
+                "p_slot": req.slot,
+                "p_gold_cost": cost["gold"],
+                "p_ore_cost": cost["ore"],
+                "p_core_cost": cost["core"],
+                "p_success_rate": cost["rate"],
+            },
+        ).execute()
+        await sync_online_player_stats(player["id"])
+        return res.data
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/quest/accept")
+async def accept_quest(req: QuestActionReq, player: dict = Depends(get_current_player)):
+    ensure_in_town(player["id"])
+    if req.quest_id not in QUESTS:
+        raise HTTPException(400, "존재하지 않는 퀘스트입니다.")
+
+    existing = (
+        await supabase.table("player_quests")
+        .select("*")
+        .eq("player_id", player["id"])
+        .eq("quest_id", req.quest_id)
+        .execute()
+    )
+    if existing.data and existing.data[0]["status"] == "active":
+        raise HTTPException(400, "이미 진행 중인 퀘스트입니다.")
+
+    await supabase.table("player_quests").upsert(
+        {"player_id": player["id"], "quest_id": req.quest_id, "status": "active", "progress": 0},
+        on_conflict="player_id,quest_id",
+    ).execute()
+    return {"ok": True}
+
+
+@app.post("/api/quest/claim")
+async def claim_quest(req: QuestActionReq, player: dict = Depends(get_current_player)):
+    ensure_in_town(player["id"])
+    q = QUESTS.get(req.quest_id)
+    if not q:
+        raise HTTPException(400, "존재하지 않는 퀘스트입니다.")
+    try:
+        res = await supabase.rpc(
+            "claim_quest_reward",
+            {
+                "p_player_id": player["id"],
+                "p_quest_id": req.quest_id,
+                "p_target": q["target_count"],
+                "p_gold": q["gold"],
+                "p_exp": q["exp"],
+                "p_item_id": q["item_id"],
+                "p_item_qty": q["item_qty"],
+            },
+        ).execute()
+        await process_levelup_feedback(player["id"], player["username"], res.data)
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+# --- 거래소 API ---
+
+@app.post("/api/market/list")
+async def list_market_item(req: MarketListReq, player: dict = Depends(get_current_player)):
+    try:
+        res = await supabase.rpc(
+            "list_item_on_market",
+            {
+                "p_seller_id": player["id"],
+                "p_item_id": req.item_id,
+                "p_qty": req.quantity,
+                "p_total_price": req.total_price,
+            },
+        ).execute()
+        return {"ok": True, "listing_id": res.data}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/market/buy")
+async def buy_market_item(req: MarketActionReq, player: dict = Depends(get_current_player)):
+    try:
+        await supabase.rpc(
+            "buy_market_item",
+            {"p_buyer_id": player["id"], "p_listing_id": req.listing_id},
+        ).execute()
+
+        # 판매자에게 실시간 정산 알림
+        l_res = (
+            await supabase.table("market_listings")
+            .select("seller_id, quantity, total_price, items(name)")
+            .eq("id", req.listing_id)
+            .single()
+            .execute()
+        )
+        listing = l_res.data
+        seller_ws = connected_clients.get(listing["seller_id"])
+        if seller_ws:
+            await supabase.table("market_listings").update({"seller_notified": True}).eq("id", req.listing_id).execute()
+            await seller_ws.send_json({
+                "type": "market_sold",
+                "text": f"💰 거래소에 올린 [{listing['items']['name']} x{listing['quantity']}]이(가) {listing['total_price']}G에 판매되었습니다!",
+            })
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/market/cancel")
+async def cancel_market_item(req: MarketActionReq, player: dict = Depends(get_current_player)):
+    try:
+        await supabase.rpc(
+            "cancel_market_listing",
+            {"p_seller_id": player["id"], "p_listing_id": req.listing_id},
+        ).execute()
+        return {"ok": True}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+# --- 공개 조회 API ---
+
+@app.get("/api/recipes")
+async def get_recipes():
+    res = await supabase.table("crafting_recipes").select("*").execute()
+    enriched = []
+    for r in res.data:
+        result_item = items_cache.get(r["result_item_id"], {"name": r["result_item_id"], "description": ""})
+        ings = []
+        for ing in r["ingredients"]:
+            ing_item = items_cache.get(ing["item_id"], {"name": ing["item_id"]})
+            ings.append({"item_id": ing["item_id"], "name": ing_item["name"], "qty": ing["qty"]})
+        enriched.append({
+            "id": r["id"],
+            "result_item": result_item,
+            "result_qty": r["result_qty"],
+            "ingredients": ings,
+        })
+    return enriched
+
+
+@app.get("/api/market")
+async def get_market(q: str = "", item_type: str = ""):
+    res = (
+        await supabase.table("market_listings")
+        .select("id, seller_id, item_id, quantity, total_price, items(name, description, type), players!market_listings_seller_id_fkey(username)")
+        .eq("status", "active")
+        .order("created_at", desc=True)
+        .execute()
+    )
+    data = res.data
+    keyword = q.strip().lower()
+    if keyword:
+        data = [row for row in data if keyword in row["items"]["name"].lower()]
+    if item_type:
+        data = [row for row in data if row["items"]["type"] == item_type]
+    return data
+
+
+@app.get("/api/ranking")
+async def get_ranking():
+    res = (
+        await supabase.table("players")
+        .select("username, level, exp, gold")
+        .order("level", desc=True)
+        .order("exp", desc=True)
+        .order("gold", desc=True)
+        .limit(10)
+        .execute()
+    )
+    return res.data
+
+
+@app.get("/api/online")
+async def get_online():
+    return get_online_users_snapshot()
+
+
+# --- WebSocket ---
+
+async def check_offline_sales(player_id: str, websocket: WebSocket):
+    res = (
+        await supabase.table("market_listings")
+        .select("id, quantity, total_price")
+        .eq("seller_id", player_id)
+        .eq("status", "sold")
+        .eq("seller_notified", False)
+        .execute()
+    )
+    if res.data:
+        total_g = sum(r["total_price"] for r in res.data)
+        ids = [r["id"] for r in res.data]
+        await supabase.table("market_listings").update({"seller_notified": True}).in_("id", ids).execute()
+        await websocket.send_json({
+            "type": "market_sold",
+            "text": f"💰 부재 중 거래소에서 {len(res.data)}건(총 {total_g:,}G)이 판매 정산되었습니다!",
+        })
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(websocket: WebSocket):
+    await websocket.accept()
+    token = websocket.query_params.get("token", "")
+    try:
+        player_row = await verify_jwt_and_get_player(token)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+
+    player_id = player_row["id"]
+    username = player_row["username"]
+
+    old_ws = connected_clients.get(player_id)
+    if old_ws:
+        try:
+            await old_ws.close(code=4000)
+        except Exception:
+            pass
+
+    stats = compute_stats(player_row)
+    connected_clients[player_id] = websocket
+    players_state[player_id] = {
+        "id": player_id,
+        "username": username,
+        "level": stats["level"],
+        "exp": stats["exp"],
+        "next_exp": stats["next_exp"],
+        "zone": "town",
+        "x": 75.0,
+        "y": 250.0,
+        "dx": 0.0,
+        "dy": 0.0,
+        "aim_x": 1.0,
+        "aim_y": 0.0,
+        "facing": "right",
+        "hp": stats["max_hp"],
+        "max_hp": stats["max_hp"],
+        "atk": stats["atk"],
+        "speed": stats["speed"],
+        "equipped_weapon": stats["equipped_weapon"],
+        "equipped_armor": stats["equipped_armor"],
+        "weapon_plus": stats["weapon_plus"],
+        "armor_plus": stats["armor_plus"],
+        "last_attack": 0.0,
+        "cd_q_until": 0.0,
+        "cd_e_until": 0.0,
+        "last_chat": 0.0,
+        "attack_anim": 0.0,
+        "spin_anim": 0.0,
+        "portal_cooldown": 0.0,
+    }
+
+    await websocket.send_json({"type": "zone_info", "zone": get_zone_info("town"), "portal": False})
+    await check_offline_sales(player_id, websocket)
+    await broadcast_online_list()
+    await broadcast_all({
+        "type": "chat",
+        "channel": "system",
+        "sender": "시스템",
+        "text": f"✨ [Lv.{stats['level']} {username}]님이 게임에 접속했습니다.",
+    })
+
+    try:
+        while True:
+            data = await websocket.receive_json()
+            p = players_state.get(player_id)
+            if not p:
+                continue
+
+            msg_type = data.get("type")
+
+            if msg_type == "move":
+                dx = float(data.get("dx", 0))
+                dy = float(data.get("dy", 0))
+                if dx < 0:
+                    p["facing"] = "left"
+                elif dx > 0:
+                    p["facing"] = "right"
+
+                mag = math.hypot(dx, dy)
+                if mag > 0:
+                    p["dx"] = dx / mag
+                    p["dy"] = dy / mag
+                    p["aim_x"] = p["dx"]
+                    p["aim_y"] = p["dy"]
+                else:
+                    p["dx"] = 0.0
+                    p["dy"] = 0.0
+
+            elif msg_type == "attack":
+                now = time.time()
+                if now - p["last_attack"] < 0.35:
+                    continue
+                p["last_attack"] = now
+                p["attack_anim"] = 0.22
+
+                zone_id = p["zone"]
+                for m in monsters_state[zone_id].values():
+                    if not m["alive"]:
+                        continue
+                    if math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= 78:
+                        dmg = random.randint(int(p["atk"] * 0.85), int(p["atk"] * 1.15))
+                        await damage_monster(zone_id, m, dmg, player_id, username, now)
+
+            elif msg_type == "skill":
+                skill = data.get("skill")
+                now = time.time()
+                zone_id = p["zone"]
+
+                if skill == "q" and now >= p["cd_q_until"]:
+                    p["cd_q_until"] = now + 4.0
+                    p["spin_anim"] = 0.35
+                    await websocket.send_json({"type": "skill_cd", "skill": "q", "cd": 4.0})
+                    await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "q", "x": p["x"], "y": p["y"]})
+
+                    for m in monsters_state[zone_id].values():
+                        if not m["alive"]:
+                            continue
+                        if math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= 115:
+                            dmg = random.randint(int(p["atk"] * 1.6), int(p["atk"] * 1.95))
+                            await damage_monster(zone_id, m, dmg, player_id, username, now)
+
+                elif skill == "e" and now >= p["cd_e_until"]:
+                    p["cd_e_until"] = now + 3.0
+                    p["attack_anim"] = 0.22
+                    await websocket.send_json({"type": "skill_cd", "skill": "e", "cd": 3.0})
+                    await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "e", "x": p["x"], "y": p["y"]})
+
+                    projectiles_state[zone_id].append({
+                        "id": str(uuid.uuid4()),
+                        "owner_id": player_id,
+                        "owner_name": username,
+                        "x": p["x"] + p["aim_x"] * 16,
+                        "y": p["y"] + p["aim_y"] * 16,
+                        "vx": p["aim_x"] * 430.0,
+                        "vy": p["aim_y"] * 430.0,
+                        "dmg": random.randint(int(p["atk"] * 1.35), int(p["atk"] * 1.65)),
+                        "expires_at": now + 0.85,
+                    })
+
+            elif msg_type == "chat":
+                now = time.time()
+                if now - p["last_chat"] < 0.4:
+                    continue
+                text = str(data.get("text", "")).strip()[:120]
+                if not text:
+                    continue
+                p["last_chat"] = now
+
+                # 귓속말 (/w 닉네임 내용)
+                if text.startswith("/w ") or text.startswith("/귓 "):
+                    parts = text.split(" ", 2)
+                    if len(parts) < 3 or not parts[2].strip():
+                        await websocket.send_json({"type": "system", "text": "사용법: /w 닉네임 보낼내용"})
+                        continue
+                    target_name = parts[1].strip()
+                    w_msg = parts[2].strip()
+
+                    target_pid = None
+                    target_p = None
+                    for pid_cand, cand in players_state.items():
+                        if cand["username"].lower() == target_name.lower():
+                            target_pid = pid_cand
+                            target_p = cand
+                            break
+
+                    if not target_p:
+                        await websocket.send_json({"type": "system", "text": f"'{target_name}'님은 현재 접속 중이 아닙니다."})
+                        continue
+                    if target_pid == player_id:
+                        await websocket.send_json({"type": "system", "text": "본인에게는 귓속말을 보낼 수 없습니다."})
+                        continue
+
+                    w_payload = {
+                        "type": "chat",
+                        "channel": "whisper",
+                        "sender": username,
+                        "target": target_p["username"],
+                        "text": w_msg,
+                    }
+                    await websocket.send_json(w_payload)
+                    target_ws = connected_clients.get(target_pid)
+                    if target_ws:
+                        await target_ws.send_json(w_payload)
+                    continue
+
+                channel = data.get("channel", "zone")
+                if text.startswith("/all "):
+                    channel = "global"
+                    text = text[5:].strip()
+                if not text:
+                    continue
+
+                payload = {
+                    "type": "chat",
+                    "channel": "global" if channel == "global" else "zone",
+                    "sender": username,
+                    "sender_id": player_id,
+                    "text": text,
+                }
+                if payload["channel"] == "global":
+                    await broadcast_all(payload)
+                else:
+                    await broadcast_to_zone(p["zone"], payload)
+
+    except WebSocketDisconnect:
+        if connected_clients.get(player_id) is websocket:
+            connected_clients.pop(player_id, None)
+            players_state.pop(player_id, None)
+            await broadcast_online_list()

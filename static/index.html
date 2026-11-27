@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>2D 온라인 RPG</title>
+  <style>
+    body {
+      margin: 0; font-family: sans-serif; background: #1a1c23; color: #eee;
+      display: flex; flex-direction: column; align-items: center; padding: 14px;
+    }
+    .topbar { margin-bottom: 10px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; width: 1174px; justify-content: space-between; }
+    input, select, button { padding: 6px 10px; border-radius: 4px; border: 1px solid #444; }
+    input, select { background: #2b2e3b; color: #fff; }
+    button { background: #4c6ef5; color: #fff; cursor: pointer; border: none; }
+    button:hover { background: #3b5bdb; }
+    button.btn-sub { background: #495057; }
+    button.btn-sub:hover { background: #343a40; }
+    button.btn-danger { background: #e03131; }
+    button.btn-green { background: #2b8a3e; }
+    button.btn-gold { background: #e67700; }
+    .main { display: flex; gap: 14px; }
+    .left-col { display: flex; flex-direction: column; width: 800px; }
+    canvas { background: #1e2d24; border: 2px solid #495057; border-radius: 6px; image-rendering: pixelated; cursor: pointer; }
+    .panel {
+      width: 360px; background: #252834; padding: 12px; border-radius: 6px;
+      display: flex; flex-direction: column; gap: 10px; height: 646px; box-sizing: border-box;
+    }
+    .tabs { display: flex; gap: 4px; }
+    .tab-btn { flex: 1; padding: 7px 2px; font-size: 11px; font-weight: bold; }
+    .tab-content { flex: 1; overflow-y: auto; padding-right: 2px; }
+    .box { border-top: 1px solid #3b3f51; padding-top: 10px; margin-top: 10px; }
+    .box h3, .section-title { margin: 0 0 8px 0; font-size: 13px; color: #ffd43b; display: flex; justify-content: space-between; align-items: center; }
+    .row {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; padding: 5px 0; border-bottom: 1px solid #303443; gap: 6px;
+    }
+    .btn-group { display: flex; gap: 4px; flex-shrink: 0; }
+    .btn-sm { font-size: 11px; padding: 3px 6px; }
+    .gold-badge { font-weight: bold; color: #ffd43b; font-size: 16px; }
+    .lv-badge { background: #f08c00; color: #fff; font-weight: bold; padding: 2px 7px; border-radius: 10px; font-size: 12px; margin-right: 4px; }
+    .stat-line { font-size: 12px; color: #ced4da; margin-bottom: 6px; background: #1e2029; padding: 6px 8px; border-radius: 4px; }
+    .hint { font-size: 12px; color: #adb5bd; margin: 6px 0; display: flex; justify-content: space-between; }
+    #systemLog { color: #69db7c; font-weight: bold; }
+
+    .chat-box {
+      background: #252834; border: 1px solid #3b3f51; border-radius: 6px;
+      padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }
+    #chatMessages {
+      height: 110px; overflow-y: auto; font-size: 12px; line-height: 1.5;
+      background: #1a1c23; padding: 6px 8px; border-radius: 4px;
+    }
+    .chat-input-row { display: flex; gap: 6px; }
+    .chat-zone { color: #a5d8ff; }
+    .chat-global { color: #ffd43b; }
+    .chat-whisper { color: #f783ac; font-weight: bold; }
+    .chat-system { color: #69db7c; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div style="display:flex; gap:8px; align-items:center;">
+      <div id="authBox" style="display:flex; gap:6px; align-items:center;">
+        <button id="modeLoginBtn" class="btn-sm" onclick="setAuthMode('login')">로그인</button>
+        <button id="modeSignupBtn" class="btn-sm btn-sub" onclick="setAuthMode('signup')">회원가입</button>
+        <input id="emailInput" type="email" placeholder="이메일" />
+        <input id="passwordInput" type="password" placeholder="비밀번호 (6자+)" />
+        <input id="usernameInput" placeholder="닉네임 (2~12자)" style="display:none;" />
+        <button id="authSubmitBtn" onclick="submitAuth()">접속하기</button>
+      </div>
+      <div id="statusBox" style="display:none;">
+        <span class="lv-badge" id="playerLvBadge">Lv.1</span>
+        <span id="playerName" style="font-weight:bold;"></span> |
+        <span class="gold-badge" id="playerGold">0 G</span>
+        <button class="btn-sm btn-sub" style="margin-left:8px;" onclick="logout()">로그아웃</button>
+      </div>
+    </div>
+    <button id="muteBtn" class="btn-sm btn-sub" onclick="toggleSound()">🔊 소리 켜짐</button>
+  </div>
+
+  <div class="main">
+    <div class="left-col">
+      <canvas id="gameCanvas" width="800" height="500"></canvas>
+      <div class="hint">
+        <span>이동: WASD | 공격: Space | 스킬: Q/E | 물약: 1 | 대화: F | 채팅: Enter (/w 닉네임, /all)</span>
+        <span id="systemLog"></span>
+      </div>
+
+      <div class="chat-box">
+        <div id="chatMessages">
+          <div class="chat-system">로그인 후 실시간 채팅을 이용할 수 있습니다.</div>
+        </div>
+        <div class="chat-input-row">
+          <select id="chatChannel">
+            <option value="zone">맵 채팅</option>
+            <option value="global">전체 채팅</option>
+          </select>
+          <input id="chatInput" placeholder="메시지 (전체: /all 내용, 귓속말: /w 닉네임 내용)" style="flex:1;" maxlength="120" />
+          <button onclick="sendChat()">전송</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div>
+        <h3 style="margin:0 0 6px 0; font-size:14px; color:#ffa94d;">⚔️ 내 스탯 & 장착 장비</h3>
+        <div class="stat-line" id="statsDisplay">접속 후 표시됩니다.</div>
+        <div id="equipDisplay"></div>
+      </div>
+
+      <div class="tabs">
+        <button id="tabBtnInv" class="tab-btn" onclick="switchTab('inv')">🎒 인벤/제작</button>
+        <button id="tabBtnTown" class="tab-btn btn-sub" onclick="switchTab('town')">🏘️ 마을/강화</button>
+        <button id="tabBtnMarket" class="tab-btn btn-sub" onclick="switchTab('market')">⚖️ 거래소</button>
+        <button id="tabBtnRank" class="tab-btn btn-sub" onclick="switchTab('rank')">👥 유저/랭킹</button>
+      </div>
+
+      <div id="tabInv" class="tab-content">
+        <div class="section-title" style="color:#74c0fc;">🎒 보유 아이템</div>
+        <div id="inventoryList">접속 후 표시됩니다.</div>
+        <div class="box">
+          <h3>🔨 아이템 제작</h3>
+          <div id="recipeList">로딩 중...</div>
+        </div>
+      </div>
+
+      <div id="tabTown" class="tab-content" style="display:none;">
+        <div id="townQuestSection">
+          <div class="section-title" style="color:#b197fc;">📜 마을 장로 - 퀘스트</div>
+          <div id="questList">접속 후 표시됩니다.</div>
+        </div>
+        <div class="box" id="townForgeSection">
+          <h3 style="color:#ffa94d;">⚒️ 대장장이 토르 - 장비 강화</h3>
+          <div id="forgePanel">접속 후 표시됩니다.</div>
+        </div>
+        <div class="box" id="townShopSection">
+          <h3 style="color:#69db7c;">💰 상인 포포 - 잡화점</h3>
+          <div class="row">
+            <span>체력 물약 (+50 HP) — <b>40 G</b></span>
+            <button class="btn-sm btn-green" onclick="shopBuy('hp_potion')">구매</button>
+          </div>
+          <div style="font-size:11px; color:#adb5bd; margin-top:6px;">보유 아이템 상점 매각:</div>
+          <div id="shopSellList"></div>
+        </div>
+      </div>
+
+      <div id="tabMarket" class="tab-content" style="display:none;">
+        <div class="section-title">
+          <span>⚖️ 유저 거래소</span>
+          <button class="btn-sm btn-sub" onclick="refreshMarket()">새로고침</button>
+        </div>
+        <div style="display:flex; gap:4px; margin-bottom:6px;">
+          <select id="marketTypeFilter" style="font-size:12px; padding:4px 6px;" onchange="refreshMarket()">
+            <option value="">전체</option>
+            <option value="equipment">장비</option>
+            <option value="material">재료</option>
+            <option value="consumable">물약</option>
+          </select>
+          <input id="marketSearch" placeholder="아이템 검색..." style="flex:1; font-size:12px; padding:4px 6px;" oninput="refreshMarket()" />
+        </div>
+        <div id="marketList">매물이 없습니다.</div>
+      </div>
+
+      <div id="tabRank" class="tab-content" style="display:none;">
+        <div class="section-title" style="color:#74c0fc;">
+          <span>🟢 현재 접속 중인 유저 (<span id="onlineCount">0</span>명)</span>
+        </div>
+        <div id="onlineList">로딩 중...</div>
+
+        <div class="box">
+          <h3>
+            <span>🏆 전체 유저 랭킹 TOP 10</span>
+            <button class="btn-sm btn-sub" onclick="refreshRanking()">새로고침</button>
+          </h3>
+          <div id="rankingList">로딩 중...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/sound.js"></script>
+  <script src="/static/sprites.js"></script>
+  <script src="/static/game.js"></script>
+</body>
+</html>
