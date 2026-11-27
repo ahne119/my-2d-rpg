@@ -18,6 +18,7 @@
     button.btn-danger { background: #e03131; }
     button.btn-green { background: #2b8a3e; }
     button.btn-gold { background: #e67700; }
+    button.btn-purple { background: #7048e8; }
     .main { display: flex; gap: 14px; }
     .left-col { display: flex; flex-direction: column; width: 800px; }
     canvas { background: #1e2d24; border: 2px solid #495057; border-radius: 6px; image-rendering: pixelated; cursor: pointer; }
@@ -38,6 +39,7 @@
     .btn-sm { font-size: 11px; padding: 3px 6px; }
     .gold-badge { font-weight: bold; color: #ffd43b; font-size: 16px; }
     .lv-badge { background: #f08c00; color: #fff; font-weight: bold; padding: 2px 7px; border-radius: 10px; font-size: 12px; margin-right: 4px; }
+    .job-badge { background: #364fc7; color: #fff; font-weight: bold; padding: 2px 7px; border-radius: 10px; font-size: 11px; margin-right: 4px; }
     .stat-line { font-size: 12px; color: #ced4da; margin-bottom: 6px; background: #1e2029; padding: 6px 8px; border-radius: 4px; }
     .hint { font-size: 12px; color: #adb5bd; margin: 6px 0; display: flex; justify-content: space-between; }
     #systemLog { color: #69db7c; font-weight: bold; }
@@ -77,6 +79,7 @@
       </div>
       <div id="statusBox" style="display:none;">
         <span class="lv-badge" id="playerLvBadge">Lv.1</span>
+        <span class="job-badge" id="playerJobBadge">모험가</span>
         <span id="playerName" style="font-weight:bold;"></span> |
         <span class="gold-badge" id="playerGold">0 G</span>
         <button class="btn-sm btn-sub" style="margin-left:8px;" onclick="logout()">로그아웃</button>
@@ -89,7 +92,7 @@
     <div class="left-col">
       <canvas id="gameCanvas" width="800" height="500"></canvas>
       <div class="hint">
-        <span>이동: WASD | 공격: Space | 스킬: Q/E | 물약: 1 | 대화: F | 채팅: Enter (/p 파티, /g 길드, /w 닉네임, /all)</span>
+        <span>이동: WASD | 공격: Space | 스킬: Q/E | 물약: 1 | 대화: F | 채팅: Enter (/p, /g, /w, /all)</span>
         <span id="systemLog"></span>
       </div>
 
@@ -119,7 +122,7 @@
 
       <div class="tabs">
         <button id="tabBtnInv" class="tab-btn" onclick="switchTab('inv')">🎒 인벤/제작</button>
-        <button id="tabBtnTown" class="tab-btn btn-sub" onclick="switchTab('town')">🏘️ 마을/강화</button>
+        <button id="tabBtnTown" class="tab-btn btn-sub" onclick="switchTab('town')">🏘️ 마을/전직</button>
         <button id="tabBtnMarket" class="tab-btn btn-sub" onclick="switchTab('market')">⚖️ 거래소</button>
         <button id="tabBtnSocial" class="tab-btn btn-sub" onclick="switchTab('social')">🤝 파티/길드</button>
         <button id="tabBtnBook" class="tab-btn btn-sub" onclick="switchTab('book')">📖 몬스터도감</button>
@@ -136,8 +139,12 @@
       </div>
 
       <div id="tabTown" class="tab-content" style="display:none;">
-        <div id="townQuestSection">
-          <div class="section-title" style="color:#b197fc;">📜 마을 장로 - 퀘스트</div>
+        <div id="townJobSection">
+          <div class="section-title" style="color:#74c0fc;">🧙 전직 교관 레온 (Lv.5 이상 가능)</div>
+          <div id="jobPanel">접속 후 표시됩니다.</div>
+        </div>
+        <div class="box" id="townQuestSection">
+          <h3 style="color:#b197fc;">📜 마을 장로 - 퀘스트</h3>
           <div id="questList">접속 후 표시됩니다.</div>
         </div>
         <div class="box" id="townForgeSection">

@@ -341,3 +341,9 @@ SPRITES.lava_dragon = [
   createPixelSprite(DRAGON_GRID_2, { C: "#ffd43b", O: "#3d0808", R: "#e03131", E: "#fff3bf" }, 4.4),
 ];
 SPRITES.obstacles.lava_rock = createPixelSprite(LAVA_ROCK_GRID, { O: "#212529", R: "#495057", L: "#ff6b6b" }, 4);
+
+SPRITES.npcs.job_master = createPixelSprite(
+  NPC_GRID,
+  { H: "#74c0fc", S: "#ffdbac", E: "#1a1c23", T: "#1c7ed6", D: "#ffd43b", B: "#1864ab" },
+  3
+);

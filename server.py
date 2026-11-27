@@ -27,6 +27,13 @@ BASE_MAX_HP = 100
 BASE_SPEED = 175.0
 TICK_RATE = 20
 
+JOB_CONFIGS = {
+    "novice":  {"name": "모험가", "atk_mult": 1.00, "hp_mult": 1.00, "hp_flat": 0,  "spd_bonus": 0.0,  "crit": 0.05, "crit_mult": 1.5, "dmg_reduce": 0.0,  "atk_cd": 0.35},
+    "warrior": {"name": "전사",   "atk_mult": 1.15, "hp_mult": 1.30, "hp_flat": 40, "spd_bonus": 5.0,  "crit": 0.15, "crit_mult": 1.6, "dmg_reduce": 0.20, "atk_cd": 0.38},
+    "mage":    {"name": "마법사", "atk_mult": 1.25, "hp_mult": 0.90, "hp_flat": 0,  "spd_bonus": 10.0, "crit": 0.18, "crit_mult": 1.75,"dmg_reduce": 0.0,  "atk_cd": 0.40},
+    "archer":  {"name": "궁수",   "atk_mult": 1.05, "hp_mult": 1.00, "hp_flat": 10, "spd_bonus": 55.0, "crit": 0.35, "crit_mult": 1.80,"dmg_reduce": 0.0,  "atk_cd": 0.27},
+}
+
 ENHANCE_TABLE = {
     0: {"gold": 50,  "ore": 1, "core": 0, "rate": 0.95},
     1: {"gold": 100, "ore": 2, "core": 0, "rate": 0.85},
@@ -101,6 +108,7 @@ ZONES = {
             {"id": "merchant",   "name": "💰 상인 포포",     "x": 52,  "y": 125, "role": "shop"},
             {"id": "blacksmith", "name": "⚒️ 대장장이 토르", "x": 135, "y": 125, "role": "forge"},
             {"id": "elder",      "name": "📜 마을 장로",     "x": 52,  "y": 370, "role": "quest"},
+            {"id": "job_master", "name": "🧙 전직 교관 레온", "x": 135, "y": 370, "role": "job"},
         ],
         "portals": [
             {"x": 755, "y": 250, "target_zone": "mine", "spawn_x": 105, "spawn_y": 250, "label": "어두운 철광산 →"},
@@ -236,6 +244,20 @@ def collides_obstacle(x: float, y: float, obstacles: list, radius: float = 12.0)
     return False
 
 
+def move_with_dash(x: float, y: float, dx: float, dy: float, distance: float, obstacles: list) -> tuple[float, float]:
+    steps = max(1, int(abs(distance) / 10))
+    step_len = distance / steps
+    cx, cy = x, y
+    for _ in range(steps):
+        nx = max(20.0, min(float(MAP_WIDTH - 20), cx + dx * step_len))
+        if not collides_obstacle(nx, cy, obstacles):
+            cx = nx
+        ny = max(20.0, min(float(MAP_HEIGHT - 55), cy + dy * step_len))
+        if not collides_obstacle(cx, ny, obstacles):
+            cy = ny
+    return cx, cy
+
+
 def get_zone_info(zone_id: str) -> dict:
     z = ZONES[zone_id]
     return {
@@ -255,6 +277,8 @@ def get_online_users_snapshot() -> list:
             "id": pid,
             "username": p["username"],
             "level": p["level"],
+            "job": p["job"],
+            "job_name": JOB_CONFIGS[p["job"]]["name"],
             "zone_name": ZONES[p["zone"]]["name"],
             "guild_name": p["guild_name"],
             "in_party": bool(p["party_id"]),
@@ -311,6 +335,10 @@ def compute_stats(player_row: dict) -> dict:
     next_exp = level * 100
     w_plus = int(player_row.get("weapon_plus", 0))
     a_plus = int(player_row.get("armor_plus", 0))
+    job = player_row.get("job") or "novice"
+    if job not in JOB_CONFIGS:
+        job = "novice"
+    jcfg = JOB_CONFIGS[job]
 
     atk = BASE_ATK + (level - 1) * 3
     max_hp = BASE_MAX_HP + (level - 1) * 20
@@ -330,13 +358,24 @@ def compute_stats(player_row: dict) -> dict:
         max_hp += armor_info.get("hp_bonus", 0) + (a_plus * 25)
         speed += armor_info.get("spd_bonus", 0)
 
+    # 직업 보정 적용
+    atk = int(atk * jcfg["atk_mult"])
+    max_hp = int(max_hp * jcfg["hp_mult"]) + jcfg["hp_flat"]
+    speed += jcfg["spd_bonus"]
+
     return {
         "level": level,
         "exp": exp,
         "next_exp": next_exp,
+        "job": job,
+        "job_name": jcfg["name"],
         "atk": atk,
         "max_hp": max_hp,
         "speed": speed,
+        "crit_chance": jcfg["crit"],
+        "crit_mult": jcfg["crit_mult"],
+        "dmg_reduce": jcfg["dmg_reduce"],
+        "atk_cd": jcfg["atk_cd"],
         "equipped_weapon": w_id,
         "equipped_armor": a_id,
         "weapon_plus": w_plus,
@@ -356,7 +395,7 @@ async def get_guild_name_for_player(player_row: dict) -> str | None:
     return g_res.data[0]["name"] if g_res.data else None
 
 
-async def sync_online_player_stats(player_id: str):
+async def sync_online_player_stats(player_id: str, heal_full: bool = False):
     if not supabase:
         return None
     p_res = await supabase.table("players").select("*").eq("id", player_id).single().execute()
@@ -367,10 +406,16 @@ async def sync_online_player_stats(player_id: str):
         p["level"] = stats["level"]
         p["exp"] = stats["exp"]
         p["next_exp"] = stats["next_exp"]
+        p["job"] = stats["job"]
+        p["job_name"] = stats["job_name"]
         p["atk"] = stats["atk"]
         p["max_hp"] = stats["max_hp"]
-        p["hp"] = min(p["hp"], stats["max_hp"])
+        p["hp"] = stats["max_hp"] if heal_full else min(p["hp"], stats["max_hp"])
         p["speed"] = stats["speed"]
+        p["crit_chance"] = stats["crit_chance"]
+        p["crit_mult"] = stats["crit_mult"]
+        p["dmg_reduce"] = stats["dmg_reduce"]
+        p["atk_cd"] = stats["atk_cd"]
         p["equipped_weapon"] = stats["equipped_weapon"]
         p["equipped_armor"] = stats["equipped_armor"]
         p["weapon_plus"] = stats["weapon_plus"]
@@ -382,10 +427,9 @@ async def sync_online_player_stats(player_id: str):
 
 async def process_levelup_feedback(player_id: str, username: str, loot_res_data):
     if isinstance(loot_res_data, dict) and loot_res_data.get("leveled_up"):
-        _, stats = await sync_online_player_stats(player_id)
+        _, stats = await sync_online_player_stats(player_id, heal_full=True)
         p = players_state.get(player_id)
         if p:
-            p["hp"] = p["max_hp"]
             await broadcast_to_zone(p["zone"], {
                 "type": "levelup",
                 "player_id": player_id,
@@ -399,10 +443,10 @@ async def process_levelup_feedback(player_id: str, username: str, loot_res_data)
         await broadcast_online_list()
         ws = connected_clients.get(player_id)
         if ws:
-            await ws.send_json({
-                "type": "system",
-                "text": f"🎊 레벨 업! Lv.{stats['level']} 달성! (공격력/최대체력 상승 & 체력 회복)",
-            })
+            msg_txt = f"🎊 레벨 업! Lv.{stats['level']} 달성! (공격력/최대체력 상승 & 체력 회복)"
+            if stats["level"] == 5 and stats["job"] == "novice":
+                msg_txt = "🌟 Lv.5 달성! 마을의 [🧙 전직 교관 레온]에게 전직할 수 있습니다!"
+            await ws.send_json({"type": "system", "text": msg_txt})
         if stats["level"] % 5 == 0:
             await broadcast_all({
                 "type": "chat",
@@ -453,6 +497,7 @@ def serialize_party(party_id: str) -> dict | None:
                 "id": mid,
                 "username": mp["username"],
                 "level": mp["level"],
+                "job_name": mp["job_name"],
                 "zone": mp["zone"],
                 "zone_name": ZONES[mp["zone"]]["name"],
                 "hp": round(mp["hp"]),
@@ -704,21 +749,44 @@ async def handle_kill_reward(player_id: str, username: str, zone_id: str, monste
         print("Loot DB error:", e)
 
 
-async def damage_monster(zone_id: str, m: dict, dmg: int, player_id: str, username: str, now: float):
+async def damage_monster(zone_id: str, m: dict, base_dmg: int, attacker: dict, now: float):
+    if not m["alive"]:
+        return
+    is_crit = random.random() < attacker["crit_chance"]
+    dmg = int(base_dmg * attacker["crit_mult"]) if is_crit else base_dmg
+
     m["hp"] -= dmg
     await broadcast_to_zone(zone_id, {
         "type": "hit",
         "x": m["x"],
         "y": m["y"],
         "dmg": dmg,
+        "crit": is_crit,
         "target": "monster",
     })
     if m["hp"] <= 0:
         m["alive"] = False
         m["respawn_at"] = now + m["respawn_sec"]
         asyncio.create_task(
-            handle_kill_reward(player_id, username, zone_id, m["type"], m["exp"], m["x"], m["y"])
+            handle_kill_reward(attacker["id"], attacker["username"], zone_id, m["type"], m["exp"], m["x"], m["y"])
         )
+
+
+def spawn_projectile(zone_id: str, owner: dict, dir_x: float, dir_y: float, kind: str, speed: float, dmg_mult: float, duration: float, pierce: bool = False, aoe_radius: float = 0.0):
+    projectiles_state[zone_id].append({
+        "id": str(uuid.uuid4()),
+        "owner_id": owner["id"],
+        "kind": kind,
+        "x": owner["x"] + dir_x * 16,
+        "y": owner["y"] + dir_y * 16,
+        "vx": dir_x * speed,
+        "vy": dir_y * speed,
+        "dmg": random.randint(int(owner["atk"] * dmg_mult * 0.9), int(owner["atk"] * dmg_mult * 1.1)),
+        "pierce": pierce,
+        "aoe_radius": aoe_radius,
+        "hit_ids": set(),
+        "expires_at": time.time() + duration,
+    })
 
 
 async def game_loop():
@@ -768,6 +836,7 @@ async def game_loop():
             zone_players = {pid: p for pid, p in players_state.items() if p["zone"] == zone_id}
             zone_monsters = monsters_state[zone_id]
 
+            # 투사체 이동 및 충돌
             alive_projectiles = []
             for proj in projectiles_state[zone_id]:
                 if now >= proj["expires_at"]:
@@ -779,18 +848,36 @@ async def game_loop():
                 if collides_obstacle(proj["x"], proj["y"], obstacles, radius=4):
                     continue
 
-                hit_monster = False
-                for m in zone_monsters.values():
-                    if not m["alive"]:
+                owner = players_state.get(proj["owner_id"])
+                if not owner:
+                    continue
+
+                consumed = False
+                for mid, m in zone_monsters.items():
+                    if not m["alive"] or mid in proj["hit_ids"]:
                         continue
                     if math.hypot(m["x"] - proj["x"], m["y"] - proj["y"]) <= 28:
-                        await damage_monster(zone_id, m, proj["dmg"], proj["owner_id"], proj["owner_name"], now)
-                        hit_monster = True
-                        break
-                if not hit_monster:
+                        proj["hit_ids"].add(mid)
+                        if proj["aoe_radius"] > 0:
+                            # 파이어볼 광역 폭발!
+                            await broadcast_to_zone(zone_id, {
+                                "type": "skill_fx", "skill": "fireball_boom", "x": proj["x"], "y": proj["y"], "r": proj["aoe_radius"]
+                            })
+                            for am in zone_monsters.values():
+                                if am["alive"] and math.hypot(am["x"] - proj["x"], am["y"] - proj["y"]) <= proj["aoe_radius"]:
+                                    await damage_monster(zone_id, am, proj["dmg"], owner, now)
+                            consumed = True
+                            break
+                        else:
+                            await damage_monster(zone_id, m, proj["dmg"], owner, now)
+                            if not proj["pierce"]:
+                                consumed = True
+                                break
+                if not consumed:
                     alive_projectiles.append(proj)
             projectiles_state[zone_id] = alive_projectiles
 
+            # 몬스터 AI
             for mid, m in zone_monsters.items():
                 if not m["alive"]:
                     if now >= m["respawn_at"]:
@@ -817,12 +904,15 @@ async def game_loop():
                         m["vy"] = 0.0
                         if now >= m["next_attack"]:
                             m["next_attack"] = now + 1.15
-                            target["hp"] -= m["atk"]
+                            raw_atk = m["atk"]
+                            taken = max(1, int(raw_atk * (1.0 - target["dmg_reduce"])))
+                            target["hp"] -= taken
                             await broadcast_to_zone(zone_id, {
                                 "type": "hit",
                                 "x": target["x"],
                                 "y": target["y"],
-                                "dmg": m["atk"],
+                                "dmg": taken,
+                                "crit": False,
                                 "target": "player",
                             })
                             if target["hp"] <= 0:
@@ -888,7 +978,7 @@ async def game_loop():
                     "players": list(zone_players.values()),
                     "monsters": [m for m in zone_monsters.values() if m["alive"]],
                     "projectiles": [
-                        {"x": pr["x"], "y": pr["y"], "vx": pr["vx"], "vy": pr["vy"]}
+                        {"x": pr["x"], "y": pr["y"], "vx": pr["vx"], "vy": pr["vy"], "kind": pr["kind"]}
                         for pr in projectiles_state[zone_id]
                     ],
                     "boss_status": boss_status,
@@ -986,6 +1076,9 @@ class GuildJoinReq(BaseModel):
 
 class GuildNoticeReq(BaseModel):
     notice: str
+
+class JobChangeReq(BaseModel):
+    job: str
 
 
 @app.post("/api/auth/signup")
@@ -1119,6 +1212,39 @@ async def get_my_data(player: dict = Depends(get_current_player)):
         "guild": my_guild,
         "bestiary": bestiary,
     }
+
+
+@app.post("/api/job/change")
+async def change_job(req: JobChangeReq, player: dict = Depends(get_current_player)):
+    ensure_in_town(player["id"])
+    try:
+        await supabase.rpc(
+            "advance_job",
+            {"p_player_id": player["id"], "p_new_job": req.job, "p_reclass_cost": 300},
+        ).execute()
+        _, stats = await sync_online_player_stats(player["id"], heal_full=True)
+        await broadcast_online_list()
+        p = players_state.get(player["id"])
+        if p and p["party_id"]:
+            await send_party_update(p["party_id"])
+        if p:
+            await broadcast_to_zone(p["zone"], {
+                "type": "levelup",
+                "player_id": player["id"],
+                "username": player["username"],
+                "level": stats["level"],
+                "x": p["x"],
+                "y": p["y"],
+            })
+        await broadcast_all({
+            "type": "chat",
+            "channel": "system",
+            "sender": "공지",
+            "text": f"⚔️ [{player['username']}]님이 [{stats['job_name']}]로 전직했습니다!",
+        })
+        return {"ok": True, "job": stats["job"], "job_name": stats["job_name"]}
+    except Exception as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/craft")
@@ -1440,14 +1566,14 @@ async def get_market(q: str = "", item_type: str = ""):
 async def get_ranking():
     res = (
         await supabase.table("players")
-        .select("username, level, exp, gold")
+        .select("username, level, exp, gold, job")
         .order("level", desc=True)
         .order("exp", desc=True)
         .order("gold", desc=True)
         .limit(10)
         .execute()
     )
-    return res.data
+    return [{**row, "job_name": JOB_CONFIGS.get(row.get("job") or "novice", JOB_CONFIGS["novice"])["name"]} for row in res.data]
 
 
 @app.get("/api/online")
@@ -1503,6 +1629,8 @@ async def websocket_endpoint(websocket: WebSocket):
         "level": stats["level"],
         "exp": stats["exp"],
         "next_exp": stats["next_exp"],
+        "job": stats["job"],
+        "job_name": stats["job_name"],
         "guild_id": player_row.get("guild_id"),
         "guild_name": g_name,
         "party_id": None,
@@ -1518,6 +1646,10 @@ async def websocket_endpoint(websocket: WebSocket):
         "max_hp": stats["max_hp"],
         "atk": stats["atk"],
         "speed": stats["speed"],
+        "crit_chance": stats["crit_chance"],
+        "crit_mult": stats["crit_mult"],
+        "dmg_reduce": stats["dmg_reduce"],
+        "atk_cd": stats["atk_cd"],
         "equipped_weapon": stats["equipped_weapon"],
         "equipped_armor": stats["equipped_armor"],
         "weapon_plus": stats["weapon_plus"],
@@ -1538,7 +1670,7 @@ async def websocket_endpoint(websocket: WebSocket):
         "type": "chat",
         "channel": "system",
         "sender": "시스템",
-        "text": f"✨ [Lv.{stats['level']} {username}]님이 게임에 접속했습니다.",
+        "text": f"✨ [Lv.{stats['level']} {stats['job_name']} {username}]님이 게임에 접속했습니다.",
     })
 
     try:
@@ -1570,54 +1702,115 @@ async def websocket_endpoint(websocket: WebSocket):
 
             elif msg_type == "attack":
                 now = time.time()
-                if now - p["last_attack"] < 0.35:
+                if now - p["last_attack"] < p["atk_cd"]:
                     continue
                 p["last_attack"] = now
                 p["attack_anim"] = 0.22
-
                 zone_id = p["zone"]
-                for m in monsters_state[zone_id].values():
-                    if not m["alive"]:
-                        continue
-                    if math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= 78:
-                        dmg = random.randint(int(p["atk"] * 0.85), int(p["atk"] * 1.15))
-                        await damage_monster(zone_id, m, dmg, player_id, username, now)
+                job = p["job"]
+
+                if job == "mage":
+                    spawn_projectile(zone_id, p, p["aim_x"], p["aim_y"], "magic_bolt", 480.0, 0.95, 0.85)
+                elif job == "archer":
+                    spawn_projectile(zone_id, p, p["aim_x"], p["aim_y"], "arrow", 560.0, 0.90, 0.80)
+                else:
+                    rng = 94 if job == "warrior" else 78
+                    mult = 1.15 if job == "warrior" else 1.0
+                    for m in monsters_state[zone_id].values():
+                        if not m["alive"]:
+                            continue
+                        if math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= rng:
+                            dmg = random.randint(int(p["atk"] * mult * 0.85), int(p["atk"] * mult * 1.15))
+                            await damage_monster(zone_id, m, dmg, p, now)
 
             elif msg_type == "skill":
                 skill = data.get("skill")
                 now = time.time()
                 zone_id = p["zone"]
+                job = p["job"]
 
+                # --- Q 스킬 (직업별 분기) ---
                 if skill == "q" and now >= p["cd_q_until"]:
-                    p["cd_q_until"] = now + 4.0
-                    p["spin_anim"] = 0.35
-                    await websocket.send_json({"type": "skill_cd", "skill": "q", "cd": 4.0})
-                    await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "q", "x": p["x"], "y": p["y"]})
+                    if job == "warrior":
+                        p["cd_q_until"] = now + 4.0
+                        p["spin_anim"] = 0.35
+                        await websocket.send_json({"type": "skill_cd", "skill": "q", "cd": 4.0})
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "q_warrior", "x": p["x"], "y": p["y"]})
+                        for m in monsters_state[zone_id].values():
+                            if m["alive"] and math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= 140:
+                                dmg = random.randint(int(p["atk"] * 1.9), int(p["atk"] * 2.25))
+                                await damage_monster(zone_id, m, dmg, p, now)
 
-                    for m in monsters_state[zone_id].values():
-                        if not m["alive"]:
-                            continue
-                        if math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= 115:
-                            dmg = random.randint(int(p["atk"] * 1.6), int(p["atk"] * 1.95))
-                            await damage_monster(zone_id, m, dmg, player_id, username, now)
+                    elif job == "mage":
+                        p["cd_q_until"] = now + 3.5
+                        p["attack_anim"] = 0.22
+                        await websocket.send_json({"type": "skill_cd", "skill": "q", "cd": 3.5})
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "e", "x": p["x"], "y": p["y"]})
+                        spawn_projectile(zone_id, p, p["aim_x"], p["aim_y"], "fireball", 410.0, 1.85, 0.90, aoe_radius=95.0)
 
+                    elif job == "archer":
+                        p["cd_q_until"] = now + 3.5
+                        p["attack_anim"] = 0.20
+                        await websocket.send_json({"type": "skill_cd", "skill": "q", "cd": 3.5})
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "e", "x": p["x"], "y": p["y"]})
+                        base_ang = math.atan2(p["aim_y"], p["aim_x"])
+                        for offset in (-0.26, 0.0, 0.26):
+                            ang = base_ang + offset
+                            spawn_projectile(zone_id, p, math.cos(ang), math.sin(ang), "arrow", 560.0, 1.15, 0.80)
+
+                    else:  # novice
+                        p["cd_q_until"] = now + 4.0
+                        p["spin_anim"] = 0.35
+                        await websocket.send_json({"type": "skill_cd", "skill": "q", "cd": 4.0})
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "q", "x": p["x"], "y": p["y"]})
+                        for m in monsters_state[zone_id].values():
+                            if m["alive"] and math.hypot(m["x"] - p["x"], m["y"] - p["y"]) <= 115:
+                                dmg = random.randint(int(p["atk"] * 1.6), int(p["atk"] * 1.95))
+                                await damage_monster(zone_id, m, dmg, p, now)
+
+                # --- E 스킬 (직업별 분기) ---
                 elif skill == "e" and now >= p["cd_e_until"]:
-                    p["cd_e_until"] = now + 3.0
-                    p["attack_anim"] = 0.22
-                    await websocket.send_json({"type": "skill_cd", "skill": "e", "cd": 3.0})
-                    await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "e", "x": p["x"], "y": p["y"]})
+                    if job == "warrior":
+                        p["cd_e_until"] = now + 3.5
+                        p["attack_anim"] = 0.25
+                        await websocket.send_json({"type": "skill_cd", "skill": "e", "cd": 3.5})
+                        old_x, old_y = p["x"], p["y"]
+                        nx, ny = move_with_dash(old_x, old_y, p["aim_x"], p["aim_y"], 125.0, ZONES[zone_id]["obstacles"])
+                        p["x"], p["y"] = nx, ny
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "dash", "x": nx, "y": ny})
+                        for m in monsters_state[zone_id].values():
+                            if m["alive"] and math.hypot(m["x"] - nx, m["y"] - ny) <= 95:
+                                dmg = random.randint(int(p["atk"] * 1.55), int(p["atk"] * 1.85))
+                                await damage_monster(zone_id, m, dmg, p, now)
 
-                    projectiles_state[zone_id].append({
-                        "id": str(uuid.uuid4()),
-                        "owner_id": player_id,
-                        "owner_name": username,
-                        "x": p["x"] + p["aim_x"] * 16,
-                        "y": p["y"] + p["aim_y"] * 16,
-                        "vx": p["aim_x"] * 430.0,
-                        "vy": p["aim_y"] * 430.0,
-                        "dmg": random.randint(int(p["atk"] * 1.35), int(p["atk"] * 1.65)),
-                        "expires_at": now + 0.85,
-                    })
+                    elif job == "mage":
+                        p["cd_e_until"] = now + 6.0
+                        p["attack_anim"] = 0.28
+                        await websocket.send_json({"type": "skill_cd", "skill": "e", "cd": 6.0})
+                        tx = max(30.0, min(float(MAP_WIDTH - 30), p["x"] + p["aim_x"] * 125.0))
+                        ty = max(30.0, min(float(MAP_HEIGHT - 60), p["y"] + p["aim_y"] * 125.0))
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "meteor", "x": tx, "y": ty})
+                        for m in monsters_state[zone_id].values():
+                            if m["alive"] and math.hypot(m["x"] - tx, m["y"] - ty) <= 135:
+                                dmg = random.randint(int(p["atk"] * 2.55), int(p["atk"] * 3.0))
+                                await damage_monster(zone_id, m, dmg, p, now)
+
+                    elif job == "archer":
+                        p["cd_e_until"] = now + 4.0
+                        p["attack_anim"] = 0.22
+                        await websocket.send_json({"type": "skill_cd", "skill": "e", "cd": 4.0})
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "e", "x": p["x"], "y": p["y"]})
+                        spawn_projectile(zone_id, p, p["aim_x"], p["aim_y"], "pierce_arrow", 660.0, 2.0, 0.90, pierce=True)
+                        # 백스텝 회피 이동
+                        bx, by = move_with_dash(p["x"], p["y"], -p["aim_x"], -p["aim_y"], 55.0, ZONES[zone_id]["obstacles"])
+                        p["x"], p["y"] = bx, by
+
+                    else:  # novice
+                        p["cd_e_until"] = now + 3.0
+                        p["attack_anim"] = 0.22
+                        await websocket.send_json({"type": "skill_cd", "skill": "e", "cd": 3.0})
+                        await broadcast_to_zone(zone_id, {"type": "skill_fx", "skill": "e", "x": p["x"], "y": p["y"]})
+                        spawn_projectile(zone_id, p, p["aim_x"], p["aim_y"], "sword", 430.0, 1.5, 0.85)
 
             elif msg_type == "party":
                 action = data.get("action")

@@ -1,9 +1,17 @@
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
 
+const JOB_SKILLS_UI = {
+  novice:  { space: "기본공격", q: "회전베기", e: "검기발사" },
+  warrior: { space: "대검강타", q: "대지분쇄", e: "돌진강타" },
+  mage:    { space: "마력탄",   q: "파이어볼", e: "메테오" },
+  archer:  { space: "빠른화살", q: "멀티샷",   e: "관통사격" },
+};
+
 let authMode = "login";
 let accessToken = localStorage.getItem("rpg_token") || null;
 let myPlayer = null;
+let myStats = null;
 let myQuests = [];
 let myGuild = null;
 let myParty = null;
@@ -56,7 +64,7 @@ function switchTab(tab) {
 function openNpcSection(role) {
   SFX.npc();
   switchTab("town");
-  const map = { quest: "townQuestSection", forge: "townForgeSection", shop: "townShopSection" };
+  const map = { job: "townJobSection", quest: "townQuestSection", forge: "townForgeSection", shop: "townShopSection" };
   const target = document.getElementById(map[role]);
   if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -196,7 +204,7 @@ function renderOnlineList() {
       return `
         <div class="row">
           <div>
-            <div>${gTag}<b>Lv.${u.level} ${u.username}</b></div>
+            <div>${gTag}<b>Lv.${u.level} [${u.job_name}] ${u.username}</b></div>
             <div style="font-size:10px; color:#adb5bd;">📍 ${u.zone_name}</div>
           </div>
           ${
@@ -252,8 +260,9 @@ function connectWebSocket() {
       refreshPlayerData();
       refreshMarket();
     } else if (msg.type === "hit") {
-      const color = msg.target === "player" ? "#ffa8a8" : "#ff6b6b";
-      floatingTexts.push({ x: msg.x, y: msg.y - 26, text: `-${msg.dmg}`, color, life: 36 });
+      const color = msg.target === "player" ? "#ffa8a8" : msg.crit ? "#ffd43b" : "#ff6b6b";
+      const txt = msg.crit ? `💥 -${msg.dmg}!` : `-${msg.dmg}`;
+      floatingTexts.push({ x: msg.x, y: msg.y - 26, text: txt, color, life: msg.crit ? 48 : 36, big: !!msg.crit });
       SFX.hit();
     } else if (msg.type === "heal") {
       floatingTexts.push({ x: msg.x, y: msg.y - 30, text: `+${msg.amount} HP`, color: "#69db7c", life: 45 });
@@ -268,8 +277,20 @@ function connectWebSocket() {
       skillCooldowns[msg.skill] = performance.now() + msg.cd * 1000;
     } else if (msg.type === "skill_fx") {
       if (msg.skill === "q") {
-        skillEffects.push({ x: msg.x, y: msg.y, radius: 20, maxRadius: 115, life: 18, maxLife: 18 });
+        skillEffects.push({ x: msg.x, y: msg.y, radius: 20, maxRadius: 115, life: 18, maxLife: 18, color: "255, 212, 59" });
         SFX.skillQ();
+      } else if (msg.skill === "q_warrior") {
+        skillEffects.push({ x: msg.x, y: msg.y, radius: 24, maxRadius: 140, life: 22, maxLife: 22, color: "255, 107, 107" });
+        SFX.skillQ();
+      } else if (msg.skill === "dash") {
+        skillEffects.push({ x: msg.x, y: msg.y, radius: 15, maxRadius: 95, life: 16, maxLife: 16, color: "255, 169, 77" });
+        SFX.skillQ();
+      } else if (msg.skill === "fireball_boom") {
+        skillEffects.push({ x: msg.x, y: msg.y, radius: 16, maxRadius: msg.r || 95, life: 20, maxLife: 20, color: "255, 146, 43" });
+        SFX.hit();
+      } else if (msg.skill === "meteor") {
+        skillEffects.push({ x: msg.x, y: msg.y, radius: 18, maxRadius: 135, life: 28, maxLife: 28, color: "250, 82, 82" });
+        SFX.enhanceFail();
       } else if (msg.skill === "e") {
         SFX.skillE();
       }
@@ -307,14 +328,16 @@ async function refreshPlayerData() {
   const data = await res.json();
   const { player, stats, inventory, quests, guild, bestiary } = data;
   myPlayer = player;
+  myStats = stats;
   myQuests = quests || [];
   myGuild = guild || null;
   myBestiary = bestiary || [];
 
   document.getElementById("playerLvBadge").textContent = `Lv.${stats.level}`;
+  document.getElementById("playerJobBadge").textContent = stats.job_name;
   document.getElementById("playerGold").textContent = `${player.gold.toLocaleString()} G`;
   document.getElementById("statsDisplay").innerHTML =
-    `공격력: <b>${stats.atk}</b> | 최대체력: <b>${stats.max_hp}</b> | 이속: <b>${Math.round(stats.speed)}</b>`;
+    `공격력: <b>${stats.atk}</b> | 체력: <b>${stats.max_hp}</b> | 이속: <b>${Math.round(stats.speed)}</b> | 치명: <b>${Math.round(stats.crit_chance * 100)}%</b>`;
 
   const wPlus = stats.weapon_plus > 0 ? `+${stats.weapon_plus} ` : "";
   const aPlus = stats.armor_plus > 0 ? `+${stats.armor_plus} ` : "";
@@ -370,12 +393,67 @@ async function refreshPlayerData() {
       .join("");
   }
 
+  renderJobPanel(stats);
   renderForgePanel(stats);
   renderQuestPanel(myQuests);
   renderGuildPanel();
   renderBestiary();
 }
 
+// --- 전직 UI ---
+function renderJobPanel(stats) {
+  const el = document.getElementById("jobPanel");
+  const isNovice = stats.job === "novice";
+  const costLabel = isNovice ? "무료 (첫 전직)" : "300 G (재전직)";
+  const jobs = [
+    { id: "warrior", name: "🛡️ 전사", desc: "체력+30%, 피해감소20% | 대지분쇄 / 돌진강타" },
+    { id: "mage",    name: "🔮 마법사", desc: "공격+25%, 원거리 평타 | 파이어볼 / 메테오" },
+    { id: "archer",  name: "🏹 궁수", desc: "이속+55, 치명35% | 멀티샷 / 관통백스텝" },
+  ];
+
+  const header = `<div style="font-size:11px; color:${stats.level >= 5 ? "#69db7c" : "#ffa8a8"}; margin-bottom:6px;">
+    현재 직업: <b>${stats.job_name}</b> | ${stats.level >= 5 ? `전직 가능 (${costLabel})` : "Lv.5 달성 시 전직 가능!"}
+  </div>`;
+
+  el.innerHTML =
+    header +
+    jobs
+      .map((j) => {
+        const isCurrent = stats.job === j.id;
+        return `
+          <div class="row">
+            <div>
+              <div><b>${j.name}</b></div>
+              <div style="font-size:10px; color:#adb5bd;">${j.desc}</div>
+            </div>
+            ${
+              isCurrent
+                ? "<span style='color:#69db7c; font-size:11px;'>선택됨</span>"
+                : `<button class="btn-sm btn-purple" onclick="advanceJob('${j.id}', '${j.name}')">${isNovice ? "전직" : "변경"}</button>`
+            }
+          </div>`;
+      })
+      .join("");
+}
+
+async function advanceJob(jobId, jobTitle) {
+  const isNovice = myStats && myStats.job === "novice";
+  const msg = isNovice ? `[${jobTitle}]로 전직하시겠습니까? (무료)` : `300G를 사용해 [${jobTitle}]로 재전직하시겠습니까?`;
+  if (!confirm(msg)) return;
+
+  const res = await authFetch("/api/job/change", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ job: jobId }),
+  });
+  const data = await res.json();
+  if (!res.ok) return alert(data.detail || "전직 실패");
+  SFX.levelup();
+  alert(`🎊 [${data.job_name}] 전직을 완료했습니다!`);
+  await Promise.all([refreshPlayerData(), refreshRanking()]);
+}
+
+// --- 파티 UI & 제어 ---
 function createParty() {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   ws.send(JSON.stringify({ type: "party", action: "create" }));
@@ -441,7 +519,7 @@ function renderPartyPanel() {
       return `
         <div class="row">
           <div>
-            <b>${crown}Lv.${m.level} ${m.username}</b>
+            <b>${crown}Lv.${m.level} [${m.job_name}] ${m.username}</b>
             <div style="font-size:10px; color:#adb5bd;">📍 ${m.zone_name}</div>
           </div>
           <span style="color:#69db7c; font-size:11px;">HP ${m.hp}/${m.max_hp}</span>
@@ -459,6 +537,7 @@ function renderPartyPanel() {
   `;
 }
 
+// --- 길드 UI & 제어 ---
 async function refreshGuilds() {
   const res = await fetch("/api/guilds");
   guildsList = await res.json();
@@ -750,7 +829,7 @@ async function refreshRanking() {
       const isMe = myPlayer && r.username === myPlayer.username;
       return `
         <div class="row" style="${isMe ? "background:rgba(76,110,245,0.18); padding:5px 6px; border-radius:4px;" : ""}">
-          <span><b>${medal} Lv.${r.level}</b> ${r.username}</span>
+          <span><b>${medal} Lv.${r.level} [${r.job_name}]</b> ${r.username}</span>
           <span style="color:#ffd43b;">${r.gold.toLocaleString()} G</span>
         </div>`;
     })
@@ -1057,10 +1136,11 @@ function drawBottomHud(nowMs) {
   ctx.font = "9px sans-serif";
   ctx.fillText(`EXP ${me.exp} / ${me.next_exp} (${Math.floor(expRatio * 100)}%)`, 163, canvas.height - 12);
 
+  const ui = JOB_SKILLS_UI[me.job] || JOB_SKILLS_UI.novice;
   const slots = [
-    { key: "Space", label: "기본공격", cdLeft: 0, color: "#495057" },
-    { key: "Q", label: "회전베기", cdLeft: Math.max(0, (skillCooldowns.q - nowMs) / 1000), color: "#e67700" },
-    { key: "E", label: "검기발사", cdLeft: Math.max(0, (skillCooldowns.e - nowMs) / 1000), color: "#1971c2" },
+    { key: "Space", label: ui.space, cdLeft: 0, color: "#495057" },
+    { key: "Q", label: ui.q, cdLeft: Math.max(0, (skillCooldowns.q - nowMs) / 1000), color: "#e67700" },
+    { key: "E", label: ui.e, cdLeft: Math.max(0, (skillCooldowns.e - nowMs) / 1000), color: "#1971c2" },
     { key: "1", label: "체력물약", cdLeft: 0, color: "#2b8a3e" },
   ];
 
@@ -1143,6 +1223,93 @@ function drawTopHud() {
   });
 }
 
+function drawPlayerWeaponAndHat(p, sprite, nowMs) {
+  const job = p.job || "novice";
+  const dir = p.facing === "left" ? -1 : 1;
+
+  // 1. 직업별 모자/장식
+  if (job === "mage") {
+    ctx.fillStyle = "#5f3dc4";
+    ctx.beginPath();
+    ctx.moveTo(p.x - 14, p.y - 14);
+    ctx.lineTo(p.x + 14, p.y - 14);
+    ctx.lineTo(p.x, p.y - 31);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(p.x - 15, p.y - 16, 30, 3);
+  } else if (job === "archer") {
+    ctx.fillStyle = "#2b8a3e";
+    ctx.fillRect(p.x - 11, p.y - 20, 22, 5);
+    ctx.fillStyle = "#69db7c";
+    ctx.fillRect(p.x - dir * 8, p.y - 27, 4, 8);
+  } else if (job === "warrior") {
+    ctx.fillStyle = "#adb5bd";
+    ctx.fillRect(p.x - 11, p.y - 20, 22, 4);
+    ctx.fillStyle = "#fa5252";
+    ctx.fillRect(p.x - 2, p.y - 26, 5, 7);
+  }
+
+  // 2. 직업별 무기 (마법사 지팡이 / 궁수 활 / 전사 대검)
+  let swingAngle = p.attack_anim > 0 ? dir * 1.3 : dir * 0.25;
+  if (p.spin_anim > 0) swingAngle = nowMs * 0.03;
+
+  ctx.save();
+  ctx.translate(p.x + (p.spin_anim > 0 ? 0 : dir * 13), p.y + 3);
+  ctx.rotate(swingAngle);
+
+  if (job === "mage") {
+    ctx.fillStyle = "#845ef7";
+    ctx.fillRect(-1.5, -24, 3, 26);
+    ctx.fillStyle = "#74c0fc";
+    ctx.beginPath();
+    ctx.arc(0, -26, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (job === "archer") {
+    ctx.strokeStyle = "#d97706";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(0, -8, 12, -1.2, 1.2);
+    ctx.stroke();
+    ctx.strokeStyle = "#e9ecef";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(4, -19);
+    ctx.lineTo(4, 3);
+    ctx.stroke();
+  } else if (p.equipped_weapon) {
+    const plus = p.weapon_plus || 0;
+    if (plus >= 3 || p.equipped_weapon === "flame_sword") {
+      ctx.shadowColor =
+        p.equipped_weapon === "flame_sword"
+          ? "#ff6b6b"
+          : plus >= 7
+          ? "#ffd43b"
+          : plus >= 5
+          ? "#da77f2"
+          : "#74c0fc";
+      ctx.shadowBlur = 10;
+    }
+    const wWidth = job === "warrior" ? 6 : 4;
+    ctx.fillStyle =
+      p.equipped_weapon === "flame_sword"
+        ? "#ff922b"
+        : p.equipped_weapon === "iron_sword"
+        ? "#e7f5ff"
+        : "#63e6be";
+    ctx.fillRect(-wWidth / 2, -26, wWidth, 26);
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#ffd43b";
+    ctx.fillRect(-6, -3, 12, 3);
+  } else {
+    ctx.fillStyle = "#adb5bd";
+    ctx.fillRect(-1.5, -14, 3, 14);
+    ctx.fillStyle = "#868e96";
+    ctx.fillRect(-3.5, -2, 7, 2);
+  }
+  ctx.restore();
+}
+
 function render(nowMs = 0) {
   ctx.imageSmoothingEnabled = false;
   drawBackground(nowMs);
@@ -1155,7 +1322,7 @@ function render(nowMs = 0) {
     const fx = skillEffects[i];
     const progress = 1 - fx.life / fx.maxLife;
     const r = fx.radius + (fx.maxRadius - fx.radius) * progress;
-    ctx.strokeStyle = `rgba(255, 212, 59, ${1 - progress})`;
+    ctx.strokeStyle = `rgba(${fx.color || "255, 212, 59"}, ${1 - progress})`;
     ctx.lineWidth = 6 * (1 - progress) + 1;
     ctx.beginPath();
     ctx.arc(fx.x, fx.y, r, 0, Math.PI * 2);
@@ -1240,13 +1407,14 @@ function render(nowMs = 0) {
 
       drawShadow(p.x, p.y + 4, 14, 6);
 
-      if (p.attack_anim > 0) {
+      if (p.attack_anim > 0 && p.job !== "mage" && p.job !== "archer") {
         const dir = p.facing === "left" ? -1 : 1;
-        ctx.strokeStyle = "rgba(255, 212, 59, 0.75)";
-        ctx.lineWidth = 4;
+        const slashR = p.job === "warrior" ? 60 : 48;
+        ctx.strokeStyle = p.job === "warrior" ? "rgba(255, 107, 107, 0.8)" : "rgba(255, 212, 59, 0.75)";
+        ctx.lineWidth = p.job === "warrior" ? 5 : 4;
         ctx.beginPath();
-        if (dir === 1) ctx.arc(p.x + 8, p.y, 48, -0.9, 0.9);
-        else ctx.arc(p.x - 8, p.y, 48, Math.PI - 0.9, Math.PI + 0.9);
+        if (dir === 1) ctx.arc(p.x + 8, p.y, slashR, -0.9, 0.9);
+        else ctx.arc(p.x - 8, p.y, slashR, Math.PI - 0.9, Math.PI + 0.9);
         ctx.stroke();
         ctx.lineWidth = 1;
       }
@@ -1257,46 +1425,10 @@ function render(nowMs = 0) {
       ctx.drawImage(sprite, -sprite.width / 2, -sprite.height / 2);
       ctx.restore();
 
-      const dir = p.facing === "left" ? -1 : 1;
-      let swingAngle = p.attack_anim > 0 ? dir * 1.3 : dir * 0.25;
-      if (p.spin_anim > 0) swingAngle = nowMs * 0.03;
-
-      ctx.save();
-      ctx.translate(p.x + (p.spin_anim > 0 ? 0 : dir * 13), p.y + 3);
-      ctx.rotate(swingAngle);
-      if (p.equipped_weapon) {
-        const plus = p.weapon_plus || 0;
-        if (plus >= 3 || p.equipped_weapon === "flame_sword") {
-          ctx.shadowColor =
-            p.equipped_weapon === "flame_sword"
-              ? "#ff6b6b"
-              : plus >= 7
-              ? "#ffd43b"
-              : plus >= 5
-              ? "#da77f2"
-              : "#74c0fc";
-          ctx.shadowBlur = 10;
-        }
-        ctx.fillStyle =
-          p.equipped_weapon === "flame_sword"
-            ? "#ff922b"
-            : p.equipped_weapon === "iron_sword"
-            ? "#e7f5ff"
-            : "#63e6be";
-        ctx.fillRect(-2, -25, 4, 25);
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = "#ffd43b";
-        ctx.fillRect(-5, -3, 10, 3);
-      } else {
-        ctx.fillStyle = "#adb5bd";
-        ctx.fillRect(-1.5, -13, 3, 13);
-        ctx.fillStyle = "#868e96";
-        ctx.fillRect(-3.5, -2, 7, 2);
-      }
-      ctx.restore();
+      drawPlayerWeaponAndHat(p, sprite, nowMs);
 
       const hpRatio = Math.max(0, p.hp / p.max_hp);
-      const topY = p.y - sprite.height / 2 - 8;
+      const topY = p.y - sprite.height / 2 - 14;
       ctx.fillStyle = "#000";
       ctx.fillRect(p.x - 16, topY, 32, 4);
       ctx.fillStyle = isMe || isPartyMate ? "#40c057" : "#74c0fc";
@@ -1305,7 +1437,7 @@ function render(nowMs = 0) {
       ctx.fillStyle = isMe ? "#ffd43b" : isPartyMate ? "#63e6be" : "#fff";
       ctx.font = "bold 11px sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(`Lv.${p.level} ${p.username}`, p.x, topY - 5);
+      ctx.fillText(`Lv.${p.level} [${p.job_name}] ${p.username}`, p.x, topY - 5);
 
       if (p.guild_name) {
         ctx.fillStyle = "#8ce99a";
@@ -1330,28 +1462,39 @@ function render(nowMs = 0) {
     }
   }
 
+  // 직업별 투사체 렌더링
   for (const pr of worldState.projectiles) {
     const angle = Math.atan2(pr.vy, pr.vx);
     ctx.save();
     ctx.translate(pr.x, pr.y);
     ctx.rotate(angle);
-    ctx.strokeStyle = "#74c0fc";
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(-4, 0, 14, -0.9, 0.9);
-    ctx.stroke();
-    ctx.strokeStyle = "#e7f5ff";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(-2, 0, 12, -0.7, 0.7);
-    ctx.stroke();
+    if (pr.kind === "magic_bolt") {
+      ctx.fillStyle = "#b197fc";
+      ctx.beginPath(); ctx.arc(0, 0, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#e5dbff";
+      ctx.beginPath(); ctx.arc(2, 0, 3, 0, Math.PI * 2); ctx.fill();
+    } else if (pr.kind === "fireball") {
+      ctx.fillStyle = "#fa5252";
+      ctx.beginPath(); ctx.arc(0, 0, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#ffd43b";
+      ctx.beginPath(); ctx.arc(2, 0, 5, 0, Math.PI * 2); ctx.fill();
+    } else if (pr.kind === "arrow" || pr.kind === "pierce_arrow") {
+      ctx.fillStyle = pr.kind === "pierce_arrow" ? "#ffd43b" : "#f8f9fa";
+      ctx.fillRect(-10, -1.5, 20, pr.kind === "pierce_arrow" ? 4 : 2.5);
+      ctx.fillStyle = pr.kind === "pierce_arrow" ? "#ff922b" : "#74c0fc";
+      ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(6, -4); ctx.lineTo(6, 4); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.strokeStyle = "#74c0fc";
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(-4, 0, 14, -0.9, 0.9); ctx.stroke();
+    }
     ctx.restore();
   }
 
   for (let i = floatingTexts.length - 1; i >= 0; i--) {
     const ft = floatingTexts[i];
     ctx.fillStyle = ft.color;
-    ctx.font = "bold 13px sans-serif";
+    ctx.font = ft.big ? "bold 16px sans-serif" : "bold 13px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText(ft.text, ft.x, ft.y);
     ft.y -= 0.7;
